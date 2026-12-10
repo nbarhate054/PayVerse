@@ -23,7 +23,8 @@ const userSchema = new mongoose.Schema({
   },
   password: {
     type: String,
-    required: true
+    required: true,
+    minlength: 4
   },
   payverseId: {
     type: String,
@@ -36,6 +37,7 @@ const userSchema = new mongoose.Schema({
   pin: {
     type: String,
     default: '1234',
+    minlength: 4,
     trim: true
   },
   createdAt: {

@@ -315,12 +315,18 @@ export const api = {
     }
   },
 
-  register: async (data: { name: string; email: string; phone: string; password: string; pin?: string; payverseId?: string }) => {
+  register: async (data: { name: string; email: string; phone: string; password?: string; pin?: string; payverseId?: string }) => {
     try {
+      const cleanPinOrPassword = (data.pin || data.password || '').toString().trim();
+      const payload = {
+        ...data,
+        password: (data.password || cleanPinOrPassword).toString().trim(),
+        pin: (data.pin || (/^\d{4}$/.test(cleanPinOrPassword) ? cleanPinOrPassword : '1234')).toString().trim(),
+      };
       const response = await fetch(`${getApiBaseUrl()}/auth/register`, {
         method: 'POST',
         headers: getHeaders(false),
-        body: JSON.stringify(data),
+        body: JSON.stringify(payload),
       });
       const result = await parseJsonResponse(response);
       if (result && result.success && result.token) {

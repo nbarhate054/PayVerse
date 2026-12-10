@@ -337,8 +337,8 @@ router.post('/verify-pin', async (req, res) => {
   }
 });
 
-// POST /api/auth/register
-router.post('/register', async (req, res) => {
+// POST /api/auth/register (and /api/auth/signup)
+const handleRegister = async (req, res) => {
   try {
     res.setHeader('Content-Type', 'application/json');
     const { name, email, phone, password, payverseId: requestedPayverseId, pin } = req.body || {};
@@ -498,7 +498,10 @@ router.post('/register', async (req, res) => {
     res.setHeader('Content-Type', 'application/json');
     return res.status(500).json({ success: false, message: error.message || 'Server error during registration' });
   }
-});
+};
+
+router.post('/register', handleRegister);
+router.post('/signup', handleRegister);
 
 // POST /api/auth/login
 router.post('/login', async (req, res) => {
