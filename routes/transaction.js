@@ -34,6 +34,7 @@ const handleGetTransactions = async (req, res) => {
       const userPhone = userObj?.phone || req.user.phone;
       const userEmail = userObj?.email || req.user.email;
       const userPayverseId = userObj?.payverseId || req.user.payverseId;
+      const cleanPhone = userPhone ? userPhone.toString().replace(/\D/g, '').slice(-10) : '';
 
       const orConditions = [];
       if (userObjId && mongoose.isValidObjectId(userObjId)) {
@@ -41,7 +42,12 @@ const handleGetTransactions = async (req, res) => {
         orConditions.push({ senderId: userObjId });
         orConditions.push({ receiverId: userObjId });
       }
-      if (userPhone) {
+      if (cleanPhone && cleanPhone.length === 10) {
+        orConditions.push({ sender: cleanPhone });
+        orConditions.push({ recipient: cleanPhone });
+        orConditions.push({ sender: `+91${cleanPhone}` });
+        orConditions.push({ recipient: `+91${cleanPhone}` });
+      } else if (userPhone) {
         orConditions.push({ sender: userPhone });
         orConditions.push({ recipient: userPhone });
       }
@@ -54,7 +60,16 @@ const handleGetTransactions = async (req, res) => {
         orConditions.push({ recipient: userPayverseId });
       }
 
-      const transactions = await Transaction.find(orConditions.length > 0 ? { $or: orConditions } : {})
+      // Never return global transactions when no user identifier is present
+      if (orConditions.length === 0) {
+        return res.status(200).json({
+          success: true,
+          count: 0,
+          transactions: []
+        });
+      }
+
+      const transactions = await Transaction.find({ $or: orConditions })
         .sort({ createdAt: -1, timestamp: -1 })
         .populate('senderId', 'name email phone payverseId')
         .populate('receiverId', 'name email phone payverseId')

@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useCallback, useRef, useEffect } from 'react';
 import type { AppState, Transaction, PaymentRequest, AppNotification, User } from './store';
 import {
-  getInitialState, saveState,
+  getInitialState, saveState, getResetState,
   generateTransactionId, generateId,
 } from './store';
 import {
@@ -76,6 +76,7 @@ interface AppContextValue {
   isLoadingData: boolean;
   refreshLiveBackendData: () => Promise<void>;
   hydrateAuthSession: (userData: any, walletData?: any) => void;
+  clearSessionForAuth: () => void;
 
   toast: ToastMessage | null;
   showToast: (title: string, message: string, type?: 'success' | 'error' | 'info') => void;
@@ -242,8 +243,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       const customEvt = e as CustomEvent;
       const msg = customEvt.detail || 'Your session has expired. Please log in again.';
+      try {
+        localStorage.clear();
+        sessionStorage.clear();
+      } catch {}
       removeAuthToken();
-      updateState(prev => ({ ...prev, currentUserId: null }));
+      const empty = getResetState();
+      stateRef.current = empty;
+      setStateRaw(empty);
       navigateRoot('login');
       showToast('Session Expired', msg, 'info');
     };
@@ -283,16 +290,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       localStorage.setItem('payverse_user', JSON.stringify(userObj));
     } catch {}
 
-    const filteredUsers = stateRef.current.users.filter(
-      u => u.id !== userObj.id && (!userObj.phone || u.phone !== userObj.phone)
-    );
     const nextState: AppState = {
-      ...stateRef.current,
       currentUserId: userObj.id,
-      users: [...filteredUsers, userObj],
+      users: [userObj],
+      transactions: [],
+      paymentRequests: [],
+      notifications: [],
     };
     stateRef.current = nextState;
-    saveState(nextState);
     setStateRaw(nextState);
   }, []);
 
@@ -437,12 +442,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (otp === '123456') {
       const s = stateRef.current;
       const matchedUser = s.users.find(u => u.phone === loginPhone);
-      const targetUserId = matchedUser ? matchedUser.id : 'nidhi@payverse';
-      updateState(prev => ({ ...prev, currentUserId: targetUserId }));
+      if (!matchedUser) return false;
+      updateState(prev => ({ ...prev, currentUserId: matchedUser.id }));
       return true;
     }
     return false;
   }, [updateState, loginPhone]);
+
+  const clearSessionForAuth = useCallback(() => {
+    try {
+      localStorage.clear();
+      sessionStorage.clear();
+    } catch {}
+    removeAuthToken();
+    const empty = getResetState();
+    stateRef.current = empty;
+    setStateRaw(empty);
+    clearPinLock();
+  }, [clearPinLock]);
 
   const registerNewUser = useCallback(
     async (params: {
@@ -468,42 +485,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       const requestedPayverseId = `${cleanName.toLowerCase().replace(/[^a-z0-9]/g, '')}@payverse`;
 
-      let tokenToSave = '';
-      let resUser: any = null;
-      let resWallet: any = null;
+      const res = await api.register({
+        name: cleanName,
+        email: cleanEmail,
+        phone: cleanPhone,
+        password: cleanPin,
+        pin: cleanPin,
+        payverseId: requestedPayverseId,
+      });
 
-      try {
-        const res = await api.register({
-          name: cleanName,
-          email: cleanEmail,
-          phone: cleanPhone,
-          password: cleanPin,
-          payverseId: requestedPayverseId,
-        });
-
-        if (res && res.success) {
-          if (res.token) tokenToSave = res.token;
-          if (res.user) resUser = res.user;
-          if (res.wallet) resWallet = res.wallet;
-        }
-      } catch (err) {
-        console.warn('Backend registration API call warning:', err);
+      if (!res || !res.success || !res.token) {
+        throw new Error(res?.message || 'Registration failed. Please try again.');
       }
 
-      // Ensure an auth token is saved to localStorage for session persistence
-      if (!tokenToSave) {
-        tokenToSave = getAuthToken() || `demo_token_${Date.now()}`;
-      }
-      setAuthToken(tokenToSave);
-
+      setAuthToken(res.token);
+      const resUser = res.user;
+      const resWallet = res.wallet;
       const userId = resUser?.payverseId || resUser?.id || requestedPayverseId;
 
       const newUserObj: User = {
         id: userId,
-        name: cleanName,
+        name: resUser?.name || cleanName,
         email: resUser?.email || cleanEmail,
-        phone: cleanPhone,
-        balance: resWallet?.balance ?? 5000,
+        phone: resUser?.phone || cleanPhone,
+        payverseId: resUser?.payverseId || requestedPayverseId,
+        balance: Number(resWallet?.balance ?? 0),
         pin: cleanPin,
         userType: params.userType || 'teen',
         dob: params.dob,
@@ -518,17 +524,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         onboardingStatus: 'completed',
       };
 
-      // Save user session to state and localStorage so getCurrentUser() returns valid onboarded user
-      updateState(prev => {
-        const filteredUsers = prev.users.filter(u => u.id !== userId && u.phone !== cleanPhone);
-        const nextState: AppState = {
-          ...prev,
-          currentUserId: userId,
-          users: [...filteredUsers, newUserObj],
-        };
-        saveState(nextState);
-        return nextState;
-      });
+      const nextState: AppState = {
+        users: [newUserObj],
+        transactions: [],
+        paymentRequests: [],
+        notifications: [],
+        currentUserId: userId,
+      };
+      stateRef.current = nextState;
+      setStateRaw(nextState);
 
       try {
         await refreshLiveBackendData();
@@ -536,19 +540,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       return userId;
     },
-    [updateState, refreshLiveBackendData],
+    [refreshLiveBackendData],
   );
 
   const logout = useCallback(() => {
-    removeAuthToken();
-    updateState(prev => ({ ...prev, currentUserId: null }));
+    clearSessionForAuth();
     setScreenStack([{ name: 'login' }]);
     updateHash({ name: 'login' });
     setLoginPhone('');
-    clearPinLock();
     setSplashKey(Date.now());
     setIsSplashActive(true);
-  }, [updateState, clearPinLock]);
+  }, [clearSessionForAuth]);
 
   const getCurrentUser = useCallback((): User | null => {
     const s = stateRef.current;
@@ -846,7 +848,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const getTransactionsForCurrentUser = useCallback((): Transaction[] => {
     const s = stateRef.current;
-    if (!s.currentUserId) return s.transactions;
+    if (!s.currentUserId) return [];
     const currentUser = s.users.find(u => u.id === s.currentUserId);
     const uId = currentUser?.id || s.currentUserId;
     const uPayverseId = currentUser?.payverseId;
@@ -858,10 +860,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       t.receiverId === uId ||
       (uPayverseId && (t.senderId === uPayverseId || t.receiverId === uPayverseId)) ||
       (uPhone && (t.senderId === uPhone || t.receiverId === uPhone)) ||
-      (uEmail && (t.senderId === uEmail || t.receiverId === uEmail)) ||
-      t.type === 'ADD_MONEY'
+      (uEmail && (t.senderId === uEmail || t.receiverId === uEmail))
     );
-    return (filtered.length > 0 ? filtered : s.transactions)
+    return filtered
       .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
   }, []);
 
@@ -1043,7 +1044,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   return (
     <AppContext.Provider value={{
       state, currentScreen, navigate, goBack, navigateRoot,
-      isLoadingData, refreshLiveBackendData, hydrateAuthSession,
+      isLoadingData, refreshLiveBackendData, hydrateAuthSession, clearSessionForAuth,
       toast, showToast, clearToast,
       loginPhone, setLoginPhone, login, verifyOTP, registerNewUser, logout,
       getCurrentUser, getUserById, searchUsers, switchDemoUser,

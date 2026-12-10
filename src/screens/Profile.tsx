@@ -181,7 +181,7 @@ export default function ProfileScreen() {
               <IconLogOut size={24} />
             </div>
             <h3 className="text-gray-900 font-bold text-lg text-center mb-2">Logout?</h3>
-            <p className="text-gray-500 text-xs text-center mb-6">Your demo data will be preserved. You can log back in anytime.</p>
+            <p className="text-gray-500 text-xs text-center mb-6">Are you sure you want to log out of your PayVerse account?</p>
             <button onClick={() => { app.logout(); setShowLogout(false); }} className="w-full bg-red-600 text-white font-bold py-3.5 rounded-2xl mb-2.5 text-sm active:scale-95 transition-transform">
               Logout
             </button>

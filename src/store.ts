@@ -159,52 +159,17 @@ export function normalizeNotification(n: any): AppNotification {
 }
 
 export function getInitialState(): AppState {
-  try {
-    const stored = localStorage.getItem(STORAGE_KEY);
-    if (stored) {
-      const parsed = JSON.parse(stored) as AppState;
-      if (parsed.users && Array.isArray(parsed.transactions)) {
-        parsed.users = parsed.users.map(u => ({
-          ...u,
-          onboardingStatus: u.onboardingStatus || (u.isOnboarded ? 'completed' : 'not_started'),
-          kycVerified: u.kycVerified !== undefined ? u.kycVerified : (u.isOnboarded ? true : false),
-        }));
-        // Always set currentUserId to null on startup so user sees Splash -> Login/Create Account
-        parsed.currentUserId = null;
-        if (Array.isArray(parsed.paymentRequests)) {
-          parsed.paymentRequests = parsed.paymentRequests.map(normalizePaymentRequest);
-        } else {
-          parsed.paymentRequests = [];
-        }
-        if (Array.isArray(parsed.notifications)) {
-          parsed.notifications = parsed.notifications.map(normalizeNotification);
-        } else {
-          parsed.notifications = [];
-        }
-        return parsed;
-      }
-    }
-  } catch {
-    try { localStorage.removeItem(STORAGE_KEY); } catch {}
-  }
-  return {
-    users: INITIAL_USERS.map(u => ({ ...u, isOnboarded: true, onboardingStatus: 'completed', kycVerified: true })),
-    transactions: [],
-    paymentRequests: [],
-    notifications: [],
-    currentUserId: null,
-  };
+  // Always initialize user, wallet, and transactions as empty until the backend responds
+  return getResetState();
 }
 
-export function saveState(state: AppState): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch {}
+export function saveState(_state: AppState): void {
+  // Intentionally do not cache user/transaction state in localStorage across sessions
 }
 
 export function getResetState(): AppState {
   return {
-    users: INITIAL_USERS.map(u => ({ ...u })),
+    users: [],
     transactions: [],
     paymentRequests: [],
     notifications: [],

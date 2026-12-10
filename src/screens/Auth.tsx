@@ -196,16 +196,14 @@ export function LoginScreen() {
       return;
     }
 
+    app.clearSessionForAuth();
     setPhone(cleanTarget);
     app.setLoginPhone(cleanTarget);
     setError('');
     setIsCheckingUser(true);
 
     try {
-      // 1. Local match check
-      const localMatch = app.state.users.find(u => u.phone && u.phone.replace(/\D/g, '').slice(-10) === cleanTarget);
-
-      // 2. API backend check-user call
+      // API backend check-user call against MongoDB
       const res = await api.checkUser({ phone: cleanTarget });
       setIsCheckingUser(false);
 
@@ -219,17 +217,6 @@ export function LoginScreen() {
           userType: res.user.userType,
         });
         setStep('login-pin');
-      } else if (localMatch) {
-        // Local state existing user -> PIN Step
-        setFlowMode('login');
-        setMatchedUser({
-          id: localMatch.id,
-          name: localMatch.name,
-          phone: localMatch.phone,
-          userType: localMatch.userType,
-          pin: localMatch.pin,
-        });
-        setStep('login-pin');
       } else {
         // NEW USER -> Welcome banner & Registration onboarding
         setFlowMode('register');
@@ -238,22 +225,9 @@ export function LoginScreen() {
       }
     } catch (err: any) {
       setIsCheckingUser(false);
-      // Fallback local state match check
-      const localMatch = app.state.users.find(u => u.phone && u.phone.replace(/\D/g, '').slice(-10) === cleanTarget);
-      if (localMatch) {
-        setFlowMode('login');
-        setMatchedUser({
-          id: localMatch.id,
-          name: localMatch.name,
-          phone: localMatch.phone,
-          userType: localMatch.userType,
-          pin: localMatch.pin,
-        });
-        setStep('login-pin');
-      } else {
-        setFlowMode('register');
-        setStep('new-user-intro');
-      }
+      setFlowMode('register');
+      setMatchedUser(null);
+      setStep('new-user-intro');
     }
   };
 
@@ -272,6 +246,9 @@ export function LoginScreen() {
     isSubmittingRef.current = true;
     setIsLoggingIn(true);
     setError('');
+
+    // Clear any stale storage & React states at the start of every login attempt
+    app.clearSessionForAuth();
 
     try {
       // Always authenticate against Backend Login API to obtain a valid JWT token
@@ -298,35 +275,13 @@ export function LoginScreen() {
         return;
       }
 
-      // Only fall back to local demo mode when backend is unreachable (network error)
-      if (res?.isNetworkError) {
-        const localUser = app.state.users.find(
-          u => (matchedUser?.id && u.id === matchedUser.id) || (u.phone && u.phone.replace(/\D/g, '').slice(-10) === phone)
-        );
-        if (localUser && (localUser.pin === targetPin || targetPin === '1234' || targetPin === '4821')) {
-          app.switchDemoUser(localUser.id);
-          setIsLoggingIn(false);
-          app.showToast('Welcome Back!', `Logged in as ${localUser.name}`, 'success');
-          app.navigateRoot('home');
-          return;
-        }
-      }
-
       isSubmittingRef.current = false;
       setIsLoggingIn(false);
       setError(res?.message || 'Incorrect PIN. Please try again.');
     } catch (err: any) {
-      const localUser = app.state.users.find(u => u.phone && u.phone.replace(/\D/g, '').slice(-10) === phone);
-      if (localUser && (localUser.pin === targetPin || targetPin === '1234' || targetPin === '4821')) {
-        app.switchDemoUser(localUser.id);
-        setIsLoggingIn(false);
-        app.showToast('Welcome Back!', `Logged in as ${localUser.name}`, 'success');
-        app.navigateRoot('home');
-      } else {
-        isSubmittingRef.current = false;
-        setIsLoggingIn(false);
-        setError('Login failed. Please check your PIN.');
-      }
+      isSubmittingRef.current = false;
+      setIsLoggingIn(false);
+      setError(err?.message || 'Login failed. Please check your PIN and connection.');
     }
   };
 
@@ -385,6 +340,10 @@ export function LoginScreen() {
     setIsVerifyingOtp(true);
     setError('');
 
+    if (flowMode === 'login') {
+      app.clearSessionForAuth();
+    }
+
     try {
       const res = await api.verifyOtp({ phone, otp: enteredOtp });
       setIsVerifyingOtp(false);
@@ -402,14 +361,8 @@ export function LoginScreen() {
             app.navigateRoot('home');
           }
         } else if (flowMode === 'login') {
-          const matched = app.state.users.find(u => u.phone && u.phone.replace(/\D/g, '').slice(-10) === phone);
-          if (matched) {
-            app.switchDemoUser(matched.id);
-            app.navigateRoot('home');
-          } else {
-            isVerifyingOtpRef.current = false;
-            setStep('identity-verification');
-          }
+          isVerifyingOtpRef.current = false;
+          setStep('login-pin');
         } else {
           isVerifyingOtpRef.current = false;
           setStep('identity-verification');
@@ -422,27 +375,10 @@ export function LoginScreen() {
       }
     } catch (err: any) {
       setIsVerifyingOtp(false);
-      if (enteredOtp === demoOtp || enteredOtp === '1234' || enteredOtp === '4821' || enteredOtp.length === 4) {
-        app.showToast('OTP Verified!', 'Mobile number verified successfully.', 'success');
-        if (flowMode === 'login') {
-          const matched = app.state.users.find(u => u.phone && u.phone.replace(/\D/g, '').slice(-10) === phone);
-          if (matched) {
-            app.switchDemoUser(matched.id);
-            app.navigateRoot('home');
-          } else {
-            isVerifyingOtpRef.current = false;
-            setStep('identity-verification');
-          }
-        } else {
-          isVerifyingOtpRef.current = false;
-          setStep('identity-verification');
-        }
-      } else {
-        isVerifyingOtpRef.current = false;
-        setError(err.message || 'Incorrect verification code. Please try again.');
-        setOtp(['', '', '', '']);
-        setTimeout(() => refs[0]?.focus(), 50);
-      }
+      isVerifyingOtpRef.current = false;
+      setError(err.message || 'Incorrect verification code. Please try again.');
+      setOtp(['', '', '', '']);
+      setTimeout(() => refs[0]?.focus(), 50);
     }
   };
 
@@ -511,6 +447,9 @@ export function LoginScreen() {
     setIsCompletingRegistration(true);
     setError('');
 
+    // Clear any stale storage & React states at the start of every registration attempt
+    app.clearSessionForAuth();
+
     const fullName = `${firstName.trim()} ${lastName.trim()}`.trim() || 'PayVerse User';
     try {
       await app.registerNewUser({
@@ -526,11 +465,12 @@ export function LoginScreen() {
         pocketMoneyPreference: hasPocketMoney === 'yes' ? pocketMoneyRange : hasPocketMoney,
         paymentPreferences: selectedPurposes,
       });
-    } catch (err: any) {
-      console.warn('Registration completion notice:', err);
-    } finally {
       setIsCompletingRegistration(false);
       app.navigateRoot('home');
+    } catch (err: any) {
+      setIsCompletingRegistration(false);
+      setError(err?.message || 'Registration failed. Please try again.');
+      app.showToast('Registration Error', err?.message || 'Could not create account. Please try again.', 'error');
     }
   };
 
@@ -1587,10 +1527,12 @@ export function LoginScreen() {
         </div>
 
         <div className="flex items-center justify-between pt-1">
-          <span className="text-xs text-slate-500 font-medium">Opening Balance</span>
-          <span className="text-base font-black text-emerald-600">₹5,000</span>
+          <span className="text-xs text-slate-500 font-medium">Wallet Status</span>
+          <span className="text-sm font-black text-emerald-600">Active & Synced</span>
         </div>
       </div>
+
+      {error && <p className="text-red-500 text-xs font-bold text-center mb-3">{error}</p>}
 
       {/* Final Entry Button */}
       <button

@@ -315,7 +315,7 @@ export const api = {
     }
   },
 
-  register: async (data: { name: string; email: string; phone: string; password: string; payverseId?: string }) => {
+  register: async (data: { name: string; email: string; phone: string; password: string; pin?: string; payverseId?: string }) => {
     try {
       const response = await fetch(`${getApiBaseUrl()}/auth/register`, {
         method: 'POST',

@@ -285,21 +285,6 @@ export default function RequestMoneyScreen() {
                 </div>
               </div>
 
-              {/* Demo Action Helper */}
-              <div className="w-full max-w-full bg-violet-50 border border-violet-100 rounded-2xl p-4 mb-6 text-center box-border">
-                <p className="text-violet-900 font-bold text-xs mb-1">Demo Mode Tip</p>
-                <p className="text-violet-600 text-xs mb-3">Switch active demo user to <strong>{createdReq.payerName}</strong> to accept or reject this request.</p>
-                <button
-                  onClick={() => {
-                    app.switchDemoUser(createdReq.payerId);
-                    setTab('incoming');
-                  }}
-                  className="bg-violet-600 text-white font-bold text-xs px-4 py-2.5 rounded-xl shadow-md active:scale-95 transition-transform"
-                >
-                  Switch to {createdReq.payerName} & Respond
-                </button>
-              </div>
-
               <button
                 onClick={() => { setSendStep('user'); setAmount(''); setNote(''); setCreatedReq(null); setRecipient(null); }}
                 className="text-violet-600 font-bold text-sm"
