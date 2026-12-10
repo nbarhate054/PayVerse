@@ -536,10 +536,14 @@ router.post('/login', async (req, res) => {
 
       if (!user) return res.status(400).json({ success: false, message: 'Invalid credentials. User not found.' });
 
-      const [isMatch, existingWallet] = await Promise.all([
+      const [directMatch, existingWallet] = await Promise.all([
         bcrypt.compare(password, user.password),
         Wallet.findOne({ userId: user._id }).lean()
       ]);
+      let isMatch = directMatch;
+      if (!isMatch && typeof password === 'string' && /^pv_\d{4}$/.test(password.trim())) {
+        isMatch = await bcrypt.compare(password.trim().slice(3), user.password);
+      }
       if (!isMatch) return res.status(400).json({ success: false, message: 'Invalid credentials. Incorrect password.' });
 
       let wallet = existingWallet;

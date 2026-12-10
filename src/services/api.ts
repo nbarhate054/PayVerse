@@ -44,6 +44,14 @@ export const isOnAuthRoute = (): boolean => {
   );
 };
 
+export const formatPinPassword = (pinOrPassword: string): string => {
+  const clean = (pinOrPassword || '').toString().trim();
+  if (/^\d{4}$/.test(clean)) {
+    return `pv_${clean}`;
+  }
+  return clean;
+};
+
 export const isDemoToken = (token: string | null): boolean => {
   return Boolean(token && token.startsWith('demo_token_'));
 };
@@ -317,11 +325,14 @@ export const api = {
 
   register: async (data: { name: string; email: string; phone: string; password?: string; pin?: string; payverseId?: string }) => {
     try {
-      const cleanPinOrPassword = (data.pin || data.password || '').toString().trim();
+      const rawSecret = (data.pin || data.password || '').toString().trim();
+      const fourDigitPin = /^\d{4}$/.test((data.pin || '').toString().trim())
+        ? (data.pin || '').toString().trim()
+        : (/^\d{4}$/.test(rawSecret) ? rawSecret : '1234');
       const payload = {
         ...data,
-        password: (data.password || cleanPinOrPassword).toString().trim(),
-        pin: (data.pin || (/^\d{4}$/.test(cleanPinOrPassword) ? cleanPinOrPassword : '1234')).toString().trim(),
+        password: formatPinPassword(data.password || rawSecret),
+        pin: fourDigitPin,
       };
       const response = await fetch(`${getApiBaseUrl()}/auth/register`, {
         method: 'POST',
@@ -343,16 +354,35 @@ export const api = {
 
   login: async (data: { email?: string; phone?: string; payverseId?: string; identifier?: string; password: string }) => {
     try {
+      const rawPassword = (data.password || '').toString().trim();
+      const formattedPassword = formatPinPassword(rawPassword);
+
       const response = await fetch(`${getApiBaseUrl()}/auth/login`, {
         method: 'POST',
         headers: getHeaders(false),
-        body: JSON.stringify(data),
+        body: JSON.stringify({ ...data, password: formattedPassword }),
       });
-      const result = await parseJsonResponse(response);
+      let result = await parseJsonResponse(response);
+      let finalStatus = response.status;
+
+      // Compatibility fallback for older accounts created before formatted 4-digit PIN passwords
+      if ((!result || !result.success) && formattedPassword !== rawPassword && response.status === 400) {
+        const retryResponse = await fetch(`${getApiBaseUrl()}/auth/login`, {
+          method: 'POST',
+          headers: getHeaders(false),
+          body: JSON.stringify({ ...data, password: rawPassword }),
+        });
+        const retryResult = await parseJsonResponse(retryResponse);
+        if (retryResult && retryResult.success) {
+          result = retryResult;
+          finalStatus = retryResponse.status;
+        }
+      }
+
       if (result && result.success && result.token) {
         setAuthToken(result.token);
       }
-      return { ...result, httpStatus: response.status };
+      return { ...result, httpStatus: finalStatus };
     } catch (err: any) {
       return {
         success: false,

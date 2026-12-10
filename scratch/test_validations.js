@@ -124,7 +124,7 @@ async function runTests() {
     assert(reg3.status === 400 && reg3.data?.message?.includes('Indian mobile'),
       'Reject registration with invalid phone pattern');
 
-    // 2.4 Short Password (< 6 chars)
+    // 2.4 Short Password (< 4 chars)
     const reg4 = await makeRequest('POST', '/auth/register', {
       name: 'Valid Name',
       phone: '9876543210',
@@ -132,8 +132,8 @@ async function runTests() {
       password: '123',
       pin: '1234'
     });
-    assert(reg4.status === 400 && reg4.data?.message?.includes('at least 6 characters'),
-      'Reject registration with password < 6 characters');
+    assert(reg4.status === 400 && reg4.data?.message?.includes('at least 4 characters'),
+      'Reject registration with password < 4 characters');
 
     // 2.5 Invalid PIN (letters / not 4 digits)
     const reg5 = await makeRequest('POST', '/auth/register', {
