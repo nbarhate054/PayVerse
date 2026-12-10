@@ -371,16 +371,21 @@ router.post('/register', async (req, res) => {
       });
     }
 
-    // 4. Validate Password: Minimum 6 characters required
-    if (!password || password.toString().trim().length < 6) {
+    // 4. Validate Password / PIN: Minimum 4 characters required (supports 4-digit PIN)
+    const rawPassword = (password !== undefined && password !== null && password.toString().trim() !== '')
+      ? password.toString().trim()
+      : (pin ? pin.toString().trim() : '');
+    if (!rawPassword || rawPassword.length < 4) {
       return res.status(400).json({
         success: false,
-        message: 'Password must be at least 6 characters long.'
+        message: 'Password / PIN must be at least 4 characters long.'
       });
     }
 
     // 5. Validate PIN: Exactly 4 numeric digits (/^\d{4}$/)
-    const defaultPin = pin ? pin.toString().trim() : '1234';
+    const defaultPin = pin
+      ? pin.toString().trim()
+      : (/^\d{4}$/.test(rawPassword) ? rawPassword : '1234');
     if (!/^\d{4}$/.test(defaultPin)) {
       return res.status(400).json({
         success: false,
@@ -404,7 +409,7 @@ router.post('/register', async (req, res) => {
     let finalPayverseId = `${baseId}@payverse`;
 
     const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(password, salt);
+    const hashedPassword = await bcrypt.hash(rawPassword, salt);
 
     if (mongoose.connection.readyState === 1) {
       let existingUser = await User.findOne({

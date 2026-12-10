@@ -430,8 +430,19 @@ export function LoginScreen() {
   };
 
   const handleCreatePIN = () => {
-    if (newPin.length !== 4 || !/^\d{4}$/.test(newPin)) {
-      setError('PIN must contain exactly 4 digits');
+    const cleanFirstName = firstName.trim();
+    if (!cleanFirstName || cleanFirstName.length < 2) {
+      setError('Please enter your first name (at least 2 letters).');
+      setStep('personal-details');
+      return;
+    }
+    if (!/^[6-9]\d{9}$/.test(phone)) {
+      setError('Please enter a valid 10-digit Indian mobile number.');
+      setStep('login-phone');
+      return;
+    }
+    if (newPin.length < 4 || !/^\d{4}$/.test(newPin)) {
+      setError('PIN must be 4 numeric digits.');
       return;
     }
     if (newPin !== confirmPin) {
@@ -1534,22 +1545,33 @@ export function LoginScreen() {
 
       {error && <p className="text-red-500 text-xs font-bold text-center mb-3">{error}</p>}
 
-      {/* Final Entry Button */}
-      <button
-        type="button"
-        onClick={handleCompleteRegistration}
-        disabled={isCompletingRegistration}
-        className="w-full bg-gradient-to-r from-indigo-600 via-blue-600 to-violet-700 text-white font-black py-4 rounded-2xl shadow-lg shadow-blue-600/30 active:scale-98 transition-all text-base flex items-center justify-center gap-2 cursor-pointer"
-      >
-        {isCompletingRegistration ? (
-          <>
-            <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-            <span>Entering PayVerse...</span>
-          </>
-        ) : (
-          <span>Continue to PayVerse →</span>
-        )}
-      </button>
+      {/* Final Entry & Back Buttons */}
+      <div className="space-y-2.5">
+        <button
+          type="button"
+          onClick={handleCompleteRegistration}
+          disabled={isCompletingRegistration}
+          className="w-full bg-gradient-to-r from-indigo-600 via-blue-600 to-violet-700 text-white font-black py-4 rounded-2xl shadow-lg shadow-blue-600/30 active:scale-98 transition-all text-base flex items-center justify-center gap-2 cursor-pointer"
+        >
+          {isCompletingRegistration ? (
+            <>
+              <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+              <span>Entering PayVerse...</span>
+            </>
+          ) : (
+            <span>Continue to PayVerse →</span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => { setStep('create-pin'); setError(''); }}
+          disabled={isCompletingRegistration}
+          className="w-full py-3.5 rounded-2xl border-2 border-slate-200 text-slate-700 font-bold text-sm hover:bg-slate-50 active:scale-98 transition-all cursor-pointer disabled:opacity-50"
+        >
+          ← Back
+        </button>
+      </div>
     </div>
   );
 }

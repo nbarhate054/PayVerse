@@ -478,7 +478,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }): Promise<string> => {
       const cleanName = params.name.trim() || 'PayVerse User';
       const cleanPhone = params.phone.trim();
-      const cleanPin = params.pin.trim() || '1234';
+      const cleanPin = (params.pin || '').trim();
+      if (!cleanPin || cleanPin.length < 4 || !/^\d{4}$/.test(cleanPin)) {
+        throw new Error('PIN must be 4 numeric digits.');
+      }
       const cleanEmail = params.email
         ? params.email.trim().toLowerCase()
         : `${cleanName.toLowerCase().replace(/[^a-z0-9]/g, '')}@payverse.com`;
