@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useApp } from '../context';
 import type { ScreenName } from '../context';
+import { getAuthToken, isDemoToken } from '../services/api';
 import { fmt, initials, avatarColor, fmtTime } from '../utils';
 import logoSvg from '../assets/logo.svg';
 import MyQRModal from '../components/MyQRModal';
@@ -20,15 +21,21 @@ export default function HomeScreen() {
 
   // Live balance sync on mount, window focus, & tab visibility change
   useEffect(() => {
-    app.refreshLiveBackendData();
+    const syncIfAuthenticated = () => {
+      const token = getAuthToken();
+      if (!token || isDemoToken(token) || !user) return;
+      app.refreshLiveBackendData();
+    };
+
+    syncIfAuthenticated();
 
     const handleFocus = () => {
-      app.refreshLiveBackendData();
+      syncIfAuthenticated();
     };
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        app.refreshLiveBackendData();
+        syncIfAuthenticated();
       }
     };
 
@@ -38,7 +45,7 @@ export default function HomeScreen() {
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, []);
+  }, [user?.id]);
 
   if (!user) return null;
 

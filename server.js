@@ -60,20 +60,27 @@ app.use('/api/user', userRoutes);
 app.use('/api/wallet', walletRoutes);
 app.use('/api/transactions', transactionRoutes);
 
-// Strictly connect to MongoDB Atlas using process.env.MONGODB_URI (No memory fallback)
+// Connect to MongoDB Atlas with connection pooling and fast timeout before accepting requests
 const connectDB = async () => {
   try {
     console.log('Connecting to MongoDB Atlas using process.env.MONGODB_URI...');
     await mongoose.connect(MONGODB_URI, {
-      serverSelectionTimeoutMS: 20000
+      maxPoolSize: 10,
+      minPoolSize: 2,
+      serverSelectionTimeoutMS: 5000,
+      socketTimeoutMS: 45000,
+      heartbeatFrequencyMS: 10000
     });
   } catch (err) {
     console.error('>>> MONGO ATLAS CONNECTION ERROR:', err.message || err);
   }
 };
 
-connectDB();
+const startServer = async () => {
+  await connectDB();
+  app.listen(PORT, () => {
+    console.log(`🚀 PayVerse Backend Server listening on http://localhost:${PORT}`);
+  });
+};
 
-app.listen(PORT, () => {
-  console.log(`🚀 PayVerse Backend Server listening on http://localhost:${PORT}`);
-});
+startServer();

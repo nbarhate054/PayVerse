@@ -3,6 +3,7 @@ import { useApp } from '../context';
 import type { User } from '../store';
 import { fmt, initials, avatarColor } from '../utils';
 import PINInput from '../components/PINInput';
+import PinModal from '../components/PinModal';
 
 type Step = 'scan' | 'amount' | 'confirm' | 'pin' | 'processing' | 'success';
 type CameraState = 'idle' | 'requesting' | 'active' | 'denied' | 'error';
@@ -21,6 +22,19 @@ export default function QRPayScreen() {
   const [pinError, setPinError] = useState('');
   const [txId, setTxId] = useState('');
   const processingRef = useRef(false);
+
+  const handleAmountChange = (val: string) => {
+    if (val.includes('-')) return;
+    let clean = val.replace(/[^0-9.]/g, '');
+    const parts = clean.split('.');
+    if (parts.length > 2) {
+      clean = parts[0] + '.' + parts.slice(1).join('');
+    }
+    if (parts.length === 2 && parts[1].length > 2) {
+      clean = parts[0] + '.' + parts[1].slice(0, 2);
+    }
+    setAmount(clean);
+  };
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -402,12 +416,27 @@ export default function QRPayScreen() {
 
           <div className="bg-white rounded-2xl p-5 border border-gray-100 shadow-sm mb-4">
             <p className="text-gray-500 text-xs font-semibold mb-3">Enter Payment Amount</p>
-            <div className="flex items-center border-2 border-orange-400 bg-orange-50/50 rounded-2xl px-4 py-3 mb-2">
+            <div className={`flex items-center border-2 rounded-2xl px-4 py-3 mb-2 ${amountNum > user.balance || amountNum > 10000 ? 'border-red-400 bg-red-50/50' : 'border-orange-400 bg-orange-50/50'}`}>
               <span className="text-2xl font-black text-gray-700 mr-2">₹</span>
-              <input type="tel" inputMode="numeric" placeholder="0" value={amount} onChange={e => setAmount(e.target.value.replace(/\D/g, ''))} autoFocus className="flex-1 text-2xl font-black text-gray-900 bg-transparent focus:outline-none placeholder-gray-300" />
+              <input
+                type="text"
+                inputMode="decimal"
+                placeholder="0.00"
+                value={amount}
+                onChange={e => handleAmountChange(e.target.value)}
+                onKeyDown={e => {
+                  if (['-', '+', 'e', 'E'].includes(e.key)) e.preventDefault();
+                }}
+                autoFocus
+                className="flex-1 text-2xl font-black text-gray-900 bg-transparent focus:outline-none placeholder-gray-300"
+              />
             </div>
             {amountNum > user.balance ? (
-              <p className="text-red-500 text-xs font-medium mt-1">Insufficient balance. Available: {fmt(user.balance)}</p>
+              <p className="text-red-500 text-xs font-bold mt-1">⚠️ Insufficient balance. Available: {fmt(user.balance)}</p>
+            ) : amountNum > 0 && amountNum < 1 ? (
+              <p className="text-amber-600 text-xs font-bold mt-1">⚠️ Minimum payment amount is ₹1.00</p>
+            ) : amountNum > 10000 ? (
+              <p className="text-red-500 text-xs font-bold mt-1">⚠️ Maximum payment limit is ₹10,000 per transaction</p>
             ) : (
               <p className="text-gray-400 text-xs mt-1">Available Wallet Balance: <strong>{fmt(user.balance)}</strong></p>
             )}
@@ -419,9 +448,13 @@ export default function QRPayScreen() {
           </div>
 
           <button
-            onClick={() => amountNum > 0 && amountNum <= user.balance && setStep('confirm')}
-            disabled={!amountNum || amountNum > user.balance}
-            className="w-full bg-gradient-to-r from-orange-500 to-amber-500 text-white font-bold py-4 rounded-2xl shadow-lg shadow-orange-200 active:scale-95 transition-transform disabled:opacity-50 text-sm"
+            onClick={() => amountNum >= 1 && amountNum <= 10000 && amountNum <= user.balance && setStep('confirm')}
+            disabled={!amountNum || amountNum < 1 || amountNum > 10000 || amountNum > user.balance}
+            className={`w-full py-4 rounded-2xl font-bold shadow-lg text-sm transition-transform ${
+              amountNum >= 1 && amountNum <= 10000 && amountNum <= user.balance
+                ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-orange-200 active:scale-95 cursor-pointer'
+                : 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none'
+            }`}
           >
             Continue
           </button>
@@ -466,50 +499,16 @@ export default function QRPayScreen() {
         </div>
       )}
 
-      {step === 'pin' && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <form
-            onSubmit={(e) => { e.preventDefault(); }}
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-3xl w-full max-w-sm p-6 flex flex-col justify-between shadow-2xl relative my-auto min-h-[420px] max-h-[92vh] overflow-y-auto box-border"
-          >
-            <div className="flex flex-col items-center text-center w-full">
-              <div className="w-14 h-14 bg-orange-100 rounded-2xl flex items-center justify-center mb-3 shrink-0 shadow-xs">
-                <svg className="w-7 h-7 text-orange-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                </svg>
-              </div>
-              <h2 className="text-gray-900 font-extrabold text-lg mb-1">Enter PayVerse PIN</h2>
-              <p className="text-gray-500 text-xs mb-5 leading-relaxed max-w-xs">
-                Confirm payment of <strong className="text-gray-900 font-bold">{fmt(amountNum)}</strong> to <strong className="text-gray-900 font-bold">{recipient?.name}</strong>
-              </p>
-
-              {pinError && (
-                <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-2xl w-full text-center animate-fade-slide-up">
-                  <p className="text-red-600 font-bold text-xs">⚠️ {pinError}</p>
-                </div>
-              )}
-
-              <PINInput
-                onComplete={handlePIN}
-                error={pinError}
-                onReset={() => setPinError('')}
-              />
-            </div>
-
-            <div className="mt-6 pt-4 border-t border-gray-100 flex items-center justify-between text-xs text-gray-400 font-medium">
-              <span>🔒 256-Bit Encrypted</span>
-              <button
-                type="button"
-                onClick={() => { setStep('confirm'); setPinError(''); }}
-                className="text-orange-600 font-bold hover:underline"
-              >
-                Back to Confirm
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      {/* PIN STEP MODAL */}
+      <PinModal
+        isOpen={step === 'pin'}
+        onClose={() => { setStep('confirm'); setPinError(''); }}
+        onSubmit={handlePIN}
+        amount={amountNum}
+        recipientName={recipient?.name || 'Recipient'}
+        error={pinError}
+        isProcessing={processingRef.current}
+      />
     </div>
   );
 }

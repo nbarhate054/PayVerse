@@ -3,6 +3,7 @@ import { useApp } from '../context';
 import type { User } from '../store';
 import { fmt, initials, avatarColor } from '../utils';
 import PINInput from '../components/PINInput';
+import PinModal from '../components/PinModal';
 import { api } from '../services/api';
 
 type Step = 'search' | 'amount' | 'confirm' | 'pin' | 'processing' | 'success';
@@ -189,10 +190,38 @@ export default function SendMoneyScreen() {
     }
   };
 
+  const handleAmountChange = (val: string) => {
+    if (val.includes('-')) return;
+    let clean = val.replace(/[^0-9.]/g, '');
+    const parts = clean.split('.');
+    if (parts.length > 2) {
+      clean = parts[0] + '.' + parts.slice(1).join('');
+    }
+    if (parts.length === 2 && parts[1].length > 2) {
+      clean = parts[0] + '.' + parts[1].slice(0, 2);
+    }
+    setAmount(clean);
+  };
+
+  const amountNum = parseFloat(amount) || 0;
+  const isInsufficientBalance = amountNum > user.balance;
+  const isBelowMin = amountNum > 0 && amountNum < 1;
+  const isAboveMax = amountNum > 10000;
+  const isAmountValid = amountNum >= 1 && amountNum <= 10000 && !isInsufficientBalance;
+
   const handleAmountNext = () => {
-    const n = parseFloat(amount);
-    if (!n || n <= 0) return;
-    if (n > user.balance) return;
+    if (!amountNum || amountNum < 1) {
+      app.showToast('Invalid Amount', 'Transfer amount must be at least ₹1.', 'error');
+      return;
+    }
+    if (amountNum > 10000) {
+      app.showToast('Limit Exceeded', 'Maximum transfer limit is ₹10,000 per transaction.', 'error');
+      return;
+    }
+    if (isInsufficientBalance) {
+      app.showToast('Insufficient Balance', `Your wallet balance is ${fmt(user.balance)}.`, 'error');
+      return;
+    }
     setStep('confirm');
   };
 
@@ -224,9 +253,6 @@ export default function SendMoneyScreen() {
       setStep('pin');
     }
   };
-
-  const amountNum = parseFloat(amount) || 0;
-  const isInsufficientBalance = amountNum > user.balance;
 
   const handleBack = () => {
     if (step === 'search') app.goBack();
@@ -446,21 +472,43 @@ export default function SendMoneyScreen() {
           </div>
 
           <div className="bg-white rounded-2xl p-6 border border-gray-100 mb-4 w-full max-w-full box-border">
-            <p className="text-gray-500 text-sm mb-3">Enter Amount</p>
-            <div className={`flex items-center border-2 rounded-2xl px-4 py-3 transition-colors min-w-0 w-full box-border ${isInsufficientBalance ? 'border-red-400 bg-red-50' : 'border-blue-500 bg-blue-50'}`}>
+            <p className="text-gray-500 text-sm mb-3 font-semibold">Enter Amount</p>
+            <div className={`flex items-center border-2 rounded-2xl px-4 py-3 transition-colors min-w-0 w-full box-border ${isInsufficientBalance || isAboveMax ? 'border-red-400 bg-red-50' : 'border-blue-500 bg-blue-50'}`}>
               <span className="text-2xl font-black text-gray-700 mr-2 flex-shrink-0">₹</span>
               <input
-                type="tel"
-                inputMode="numeric"
-                placeholder="0"
+                type="text"
+                inputMode="decimal"
+                placeholder="0.00"
                 value={amount}
-                onChange={e => setAmount(e.target.value.replace(/\D/g, ''))}
+                onChange={e => handleAmountChange(e.target.value)}
+                onKeyDown={e => {
+                  if (['-', '+', 'e', 'E'].includes(e.key)) e.preventDefault();
+                  if (e.key === 'Enter' && isAmountValid) handleAmountNext();
+                }}
                 autoFocus
                 className="flex-1 min-w-0 w-full text-2xl font-black text-gray-900 bg-transparent focus:outline-none placeholder-gray-300"
               />
             </div>
-            {isInsufficientBalance && <p className="text-red-500 text-xs mt-2">Insufficient balance. Available: {fmt(user.balance)}</p>}
-            <p className="text-gray-400 text-xs mt-2">Available: {fmt(user.balance)}</p>
+
+            {/* Real-time Inline Alerts */}
+            {isInsufficientBalance && (
+              <p className="text-red-500 text-xs font-bold mt-2 animate-fade-slide-up">
+                ⚠️ Insufficient balance. Available: {fmt(user.balance)}
+              </p>
+            )}
+            {isBelowMin && (
+              <p className="text-amber-600 text-xs font-bold mt-2 animate-fade-slide-up">
+                ⚠️ Minimum transfer amount is ₹1.00
+              </p>
+            )}
+            {isAboveMax && (
+              <p className="text-red-500 text-xs font-bold mt-2 animate-fade-slide-up">
+                ⚠️ Maximum transfer limit is ₹10,000 per transaction
+              </p>
+            )}
+            {!isInsufficientBalance && !isBelowMin && !isAboveMax && (
+              <p className="text-gray-400 text-xs mt-2">Available Wallet Balance: <strong className="text-gray-700">{fmt(user.balance)}</strong></p>
+            )}
           </div>
 
           <div className="grid grid-cols-4 gap-2 mb-4 w-full max-w-full box-border">
@@ -484,8 +532,12 @@ export default function SendMoneyScreen() {
 
           <button
             onClick={handleAmountNext}
-            disabled={!amountNum || amountNum <= 0 || isInsufficientBalance}
-            className="w-full max-w-full bg-gradient-to-r from-blue-600 to-indigo-600 text-white font-bold py-4 rounded-2xl shadow-lg shadow-blue-200 active:scale-95 transition-transform disabled:opacity-50 disabled:cursor-not-allowed box-border cursor-pointer"
+            disabled={!isAmountValid}
+            className={`w-full max-w-full font-bold py-4 rounded-2xl transition-all box-border ${
+              isAmountValid
+                ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-lg shadow-blue-200 active:scale-95 cursor-pointer'
+                : 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none'
+            }`}
           >
             Continue
           </button>
@@ -530,51 +582,16 @@ export default function SendMoneyScreen() {
         </div>
       )}
 
-      {/* STATE 1 & STATE 4: PIN STEP MODAL (Responsive, un-cut-off card with form protection) */}
-      {step === 'pin' && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <form
-            onSubmit={(e) => { e.preventDefault(); }}
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-3xl w-full max-w-sm p-6 flex flex-col justify-between shadow-2xl relative my-auto min-h-[420px] max-h-[92vh] overflow-y-auto box-border"
-          >
-            <div className="flex flex-col items-center text-center w-full">
-              <div className="w-14 h-14 bg-blue-100 rounded-2xl flex items-center justify-center mb-3 shrink-0 shadow-xs">
-                <svg className="w-7 h-7 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                </svg>
-              </div>
-              <h2 className="text-gray-900 font-extrabold text-lg mb-1">Enter PayVerse PIN</h2>
-              <p className="text-gray-500 text-xs mb-5 leading-relaxed max-w-xs">
-                Authorise payment of <strong className="text-gray-900 font-bold">{fmt(amountNum)}</strong> to <strong className="text-gray-900 font-bold">{recipient?.name}</strong>
-              </p>
-
-              {pinError && (
-                <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-2xl w-full text-center animate-fade-slide-up">
-                  <p className="text-red-600 font-bold text-xs">⚠️ {pinError}</p>
-                </div>
-              )}
-
-              <PINInput
-                onComplete={handlePIN}
-                error={pinError}
-                onReset={() => setPinError('')}
-              />
-            </div>
-
-            <div className="mt-6 pt-4 border-t border-gray-100 flex items-center justify-between text-xs text-gray-400 font-medium">
-              <span>🔒 256-Bit Encrypted</span>
-              <button
-                type="button"
-                onClick={() => { setStep('confirm'); setPinError(''); }}
-                className="text-blue-600 font-bold hover:underline"
-              >
-                Back to Confirm
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      {/* PIN STEP MODAL */}
+      <PinModal
+        isOpen={step === 'pin'}
+        onClose={() => { setStep('confirm'); setPinError(''); }}
+        onSubmit={handlePIN}
+        amount={amountNum}
+        recipientName={recipient?.name || 'Recipient'}
+        error={pinError}
+        isProcessing={processingRef.current}
+      />
     </div>
   );
 }

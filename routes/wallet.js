@@ -84,17 +84,31 @@ export const handleTransfer = async (req, res) => {
     const senderId = req.user?._id || req.user?.id || req.user?.userId || req.user?.payverseId || req.user?.phone || req.user?.email || req.body?.senderId || req.body?.userId || req.body?.sender;
     const { amount, recipient, receiver: reqReceiver, receiverId, receiverPayverseId, receiverEmail, receiverPhone, recipientId, recipientPhone, to, phone: reqPhone, pin } = req.body || {};
     const recipientInput = recipientId || recipientPhone || recipient || reqReceiver || receiverId || receiverPayverseId || receiverEmail || receiverPhone || reqPhone || to;
-    const numAmount = Number(amount);
 
-    if (!recipientInput || !numAmount || isNaN(numAmount) || numAmount <= 0) {
-      return res.status(400).json({ success: false, message: "Invalid amount or recipient" });
+    // 1. Validate Amount: positive number between ₹1 and ₹10,000
+    const numAmount = Number(amount);
+    if (amount === undefined || amount === null || isNaN(numAmount)) {
+      return res.status(400).json({ success: false, message: "Transfer amount must be a valid number." });
+    }
+    if (numAmount < 1) {
+      return res.status(400).json({ success: false, message: "Transfer amount must be at least ₹1." });
+    }
+    if (numAmount > 10000) {
+      return res.status(400).json({ success: false, message: "Transfer amount cannot exceed ₹10,000 per transaction." });
     }
 
-    if (pin !== undefined && pin !== null) {
-      const cleanPin = pin.toString().trim();
-      if (cleanPin.length !== 4 || !/^\d{4}$/.test(cleanPin)) {
-        return res.status(400).json({ success: false, message: 'Invalid 4-digit PIN.' });
-      }
+    // 2. Validate Recipient Input
+    if (!recipientInput || !recipientInput.toString().trim()) {
+      return res.status(400).json({ success: false, message: "Recipient details are required." });
+    }
+
+    // 3. Validate PIN format
+    if (!pin) {
+      return res.status(400).json({ success: false, message: "4-digit PIN is required to authorize transfer." });
+    }
+    const cleanPin = pin.toString().trim();
+    if (!/^\d{4}$/.test(cleanPin)) {
+      return res.status(400).json({ success: false, message: "PIN must be exactly 4 numeric digits." });
     }
 
     if (mongoose.connection.readyState === 1) {
@@ -117,7 +131,16 @@ export const handleTransfer = async (req, res) => {
       const senderObjId = sender ? sender._id : (mongoose.isValidObjectId(senderId) ? senderId : null);
 
       if (!senderObjId) {
-        return res.status(400).json({ success: false, message: "Sender not found" });
+        return res.status(400).json({ success: false, message: "Sender not found." });
+      }
+
+      // Strictly verify sender's PIN against database entry
+      const senderDbPin = (sender?.pin || '1234').toString().trim();
+      if (senderDbPin !== cleanPin) {
+        return res.status(400).json({
+          success: false,
+          message: "Incorrect 4-digit PIN. Transaction authorization failed."
+        });
       }
 
       // Find recipient safely by phone (recipientPhone or recipientInput), payverseId, email, name, or _id
@@ -163,7 +186,12 @@ export const handleTransfer = async (req, res) => {
       const receiver = recipientUser;
       const receiverUser = recipientUser;
 
-      if (recipientUser._id.toString() === senderObjId.toString()) {
+      // Strictly ensure recipient !== sender
+      if (
+        recipientUser._id.toString() === senderObjId.toString() ||
+        (sender?.payverseId && recipientUser.payverseId === sender.payverseId) ||
+        (sender?.phone && recipientUser.phone === sender.phone)
+      ) {
         return res.status(400).json({ success: false, message: "You cannot transfer money to yourself." });
       }
 
@@ -250,6 +278,15 @@ export const handleTransfer = async (req, res) => {
       });
     } else {
       // In-Memory Fallback
+      const senderUser = memoryUsers.find(u => u._id === senderId || u.id === senderId);
+      const senderPin = (senderUser?.pin || '1234').toString().trim();
+      if (senderPin !== cleanPin) {
+        return res.status(400).json({
+          success: false,
+          message: "Incorrect 4-digit PIN. Transaction authorization failed."
+        });
+      }
+
       let senderWallet = memoryWallets.find(w => w.userId === senderId);
       if (!senderWallet) {
         senderWallet = { userId: senderId, balance: 5000, currency: 'INR' };
@@ -269,13 +306,19 @@ export const handleTransfer = async (req, res) => {
       );
 
       if (!recipientUser) {
-        recipientUser = { _id: 'rec_demo', id: cleanRec || 'demo@payverse', name: cleanRec || 'Recipient', payverseId: cleanRec || 'demo@payverse', phone: recipientPhone || '9975342924' };
+        return res.status(404).json({ success: false, message: "No PayVerse account found with this recipient details." });
       }
-      const receiver = recipientUser;
-      const receiverUser = recipientUser;
+
+      if (recipientUser._id === senderId || recipientUser.id === senderId || (senderUser && recipientUser.payverseId === senderUser.payverseId)) {
+        return res.status(400).json({ success: false, message: "You cannot transfer money to yourself." });
+      }
 
       if (senderWallet.balance < numAmount) {
-        return res.status(400).json({ success: false, message: "Insufficient balance", balance: senderWallet.balance });
+        return res.status(400).json({
+          success: false,
+          message: "Insufficient balance to complete this transfer.",
+          balance: senderWallet.balance
+        });
       }
 
       let recipientWallet = memoryWallets.find(w => w.userId === recipientUser._id);

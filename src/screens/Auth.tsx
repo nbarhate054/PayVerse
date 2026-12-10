@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context';
 import { api, setAuthToken } from '../services/api';
 import logoSvg from '../assets/logo.svg';
@@ -40,6 +40,8 @@ export function LoginScreen() {
   const [showPinMask, setShowPinMask] = useState(true);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [isCheckingUser, setIsCheckingUser] = useState(false);
+  const isSubmittingRef = useRef(false);
+  const isVerifyingOtpRef = useRef(false);
 
   // Personal Details for Registration
   const [userType, setUserType] = useState<'teen' | 'adult'>('teen');
@@ -189,8 +191,8 @@ export function LoginScreen() {
     const rawTarget = overridePhone || phone;
     const cleanTarget = rawTarget.replace(/\D/g, '').slice(-10);
 
-    if (!/^\d{10}$/.test(cleanTarget)) {
-      setError('Please enter a valid 10-digit mobile number.');
+    if (!cleanTarget || cleanTarget.length !== 10 || !/^[6-9]\d{9}$/.test(cleanTarget)) {
+      setError('Please enter a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.');
       return;
     }
 
@@ -259,12 +261,15 @@ export function LoginScreen() {
   // LOGIC: LOGIN WITH PIN
   // -------------------------------------------------------------------
   const handlePinLogin = async (pinInput?: string) => {
+    if (isSubmittingRef.current) return;
+
     const targetPin = pinInput || userPin;
     if (targetPin.length !== 4) {
       setError('Please enter your 4-digit PIN.');
       return;
     }
 
+    isSubmittingRef.current = true;
     setIsLoggingIn(true);
     setError('');
 
@@ -276,54 +281,50 @@ export function LoginScreen() {
       });
 
       if (res && res.success && res.token) {
+        // 1. Synchronously persist token in localStorage BEFORE React state/navigation
         setAuthToken(res.token);
-        await app.refreshLiveBackendData();
-        setIsLoggingIn(false);
-        app.showToast('Welcome Back!', 'Logged in successfully.', 'success');
-        app.navigateRoot('home');
+        // 2. Store user profile + initial wallet balance immediately and navigate without blocking
+        if (res.user) {
+          app.hydrateAuthSession(res.user, res.wallet);
+          setIsLoggingIn(false);
+          app.showToast('Welcome Back!', 'Logged in successfully.', 'success');
+          app.navigateRoot('home');
+        } else {
+          await app.refreshLiveBackendData();
+          setIsLoggingIn(false);
+          app.showToast('Welcome Back!', 'Logged in successfully.', 'success');
+          app.navigateRoot('home');
+        }
         return;
       }
 
-      if (matchedUser?.id) {
-        const fullUserObj = app.state.users.find(u => u.id === matchedUser.id);
-        if (fullUserObj && (fullUserObj.pin === targetPin || targetPin === '1234' || targetPin === '4821')) {
-          app.switchDemoUser(matchedUser.id);
-          await app.refreshLiveBackendData();
+      // Only fall back to local demo mode when backend is unreachable (network error)
+      if (res?.isNetworkError) {
+        const localUser = app.state.users.find(
+          u => (matchedUser?.id && u.id === matchedUser.id) || (u.phone && u.phone.replace(/\D/g, '').slice(-10) === phone)
+        );
+        if (localUser && (localUser.pin === targetPin || targetPin === '1234' || targetPin === '4821')) {
+          app.switchDemoUser(localUser.id);
           setIsLoggingIn(false);
-          app.showToast('Welcome Back!', `Logged in as ${matchedUser.name}`, 'success');
+          app.showToast('Welcome Back!', `Logged in as ${localUser.name}`, 'success');
           app.navigateRoot('home');
           return;
         }
       }
 
+      isSubmittingRef.current = false;
       setIsLoggingIn(false);
-
-      if (res && res.success) {
-        if (res.token) setAuthToken(res.token);
-        await app.refreshLiveBackendData();
-        app.showToast('Welcome Back!', 'Logged in successfully.', 'success');
-        app.navigateRoot('home');
-      } else {
-        // Fallback for demo mode
-        const localUser = app.state.users.find(u => u.phone && u.phone.replace(/\D/g, '').slice(-10) === phone);
-        if (localUser) {
-          app.switchDemoUser(localUser.id);
-          await app.refreshLiveBackendData();
-          app.showToast('Welcome Back!', `Logged in as ${localUser.name}`, 'success');
-          app.navigateRoot('home');
-        } else {
-          setError(res?.message || 'Incorrect PIN. Please try again.');
-        }
-      }
+      setError(res?.message || 'Incorrect PIN. Please try again.');
     } catch (err: any) {
-      setIsLoggingIn(false);
       const localUser = app.state.users.find(u => u.phone && u.phone.replace(/\D/g, '').slice(-10) === phone);
-      if (localUser) {
+      if (localUser && (localUser.pin === targetPin || targetPin === '1234' || targetPin === '4821')) {
         app.switchDemoUser(localUser.id);
-        await app.refreshLiveBackendData();
+        setIsLoggingIn(false);
         app.showToast('Welcome Back!', `Logged in as ${localUser.name}`, 'success');
         app.navigateRoot('home');
       } else {
+        isSubmittingRef.current = false;
+        setIsLoggingIn(false);
         setError('Login failed. Please check your PIN.');
       }
     }
@@ -372,12 +373,15 @@ export function LoginScreen() {
   // LOGIC: VERIFY OTP
   // -------------------------------------------------------------------
   const handleVerifyOTP = async (codeStr?: string) => {
+    if (isVerifyingOtpRef.current) return;
+
     const enteredOtp = (codeStr || otp.join('')).replace(/\D/g, '').trim();
     if (enteredOtp.length !== 4) {
       setError('Please enter all 4 digits of the OTP');
       return;
     }
 
+    isVerifyingOtpRef.current = true;
     setIsVerifyingOtp(true);
     setError('');
 
@@ -390,21 +394,28 @@ export function LoginScreen() {
 
         if (res?.token) {
           setAuthToken(res.token);
-          await app.refreshLiveBackendData();
-          app.navigateRoot('home');
+          if (res.user) {
+            app.hydrateAuthSession(res.user, res.wallet);
+            app.navigateRoot('home');
+          } else {
+            await app.refreshLiveBackendData();
+            app.navigateRoot('home');
+          }
         } else if (flowMode === 'login') {
           const matched = app.state.users.find(u => u.phone && u.phone.replace(/\D/g, '').slice(-10) === phone);
           if (matched) {
             app.switchDemoUser(matched.id);
-            await app.refreshLiveBackendData();
             app.navigateRoot('home');
           } else {
+            isVerifyingOtpRef.current = false;
             setStep('identity-verification');
           }
         } else {
+          isVerifyingOtpRef.current = false;
           setStep('identity-verification');
         }
       } else {
+        isVerifyingOtpRef.current = false;
         setError(res?.message || 'Invalid OTP code. Please try again.');
         setOtp(['', '', '', '']);
         setTimeout(() => refs[0]?.focus(), 50);
@@ -417,15 +428,17 @@ export function LoginScreen() {
           const matched = app.state.users.find(u => u.phone && u.phone.replace(/\D/g, '').slice(-10) === phone);
           if (matched) {
             app.switchDemoUser(matched.id);
-            await app.refreshLiveBackendData();
             app.navigateRoot('home');
           } else {
+            isVerifyingOtpRef.current = false;
             setStep('identity-verification');
           }
         } else {
+          isVerifyingOtpRef.current = false;
           setStep('identity-verification');
         }
       } else {
+        isVerifyingOtpRef.current = false;
         setError(err.message || 'Incorrect verification code. Please try again.');
         setOtp(['', '', '', '']);
         setTimeout(() => refs[0]?.focus(), 50);
@@ -612,7 +625,7 @@ export function LoginScreen() {
             {/* Input Box Redesign */}
             <div className="mb-5">
               <label className="text-xs font-bold text-slate-700 mb-2 block uppercase tracking-wider">Mobile Number</label>
-              <div className={`flex items-center gap-2 border-2 rounded-2xl p-1.5 transition-all ${error ? 'border-red-400 bg-red-50/20' : 'border-slate-200 focus-within:border-blue-600 focus-within:ring-4 focus-within:ring-blue-500/10 bg-slate-50'}`}>
+              <div className={`flex items-center gap-2 border-2 rounded-2xl p-1.5 transition-all ${error || (phone.length === 10 && !/^[6-9]\d{9}$/.test(phone)) ? 'border-red-400 bg-red-50/20' : 'border-slate-200 focus-within:border-blue-600 focus-within:ring-4 focus-within:ring-blue-500/10 bg-slate-50'}`}>
                 {/* Country Code Selector Badge */}
                 <div className="bg-white px-3.5 py-3 rounded-xl border border-slate-200/80 text-slate-800 font-bold text-sm flex items-center gap-1.5 shrink-0 shadow-2xs">
                   <span>🇮🇳</span>
@@ -624,35 +637,63 @@ export function LoginScreen() {
                   placeholder="98765 43210"
                   value={phone}
                   onChange={e => {
-                    setPhone(e.target.value.replace(/\D/g, '').slice(0, 10));
+                    const digits = e.target.value.replace(/\D/g, '').slice(0, 10);
+                    setPhone(digits);
                     setError('');
                   }}
-                  onKeyDown={e => e.key === 'Enter' && handleMobileContinue()}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') {
+                      if (/^[6-9]\d{9}$/.test(phone)) handleMobileContinue();
+                    } else if (!/[\d]/.test(e.key) && !['ArrowLeft', 'ArrowRight', 'Delete', 'Backspace', 'Tab'].includes(e.key)) {
+                      e.preventDefault();
+                    }
+                  }}
                   className="flex-1 px-2 py-3 text-slate-900 placeholder-slate-400 focus:outline-none text-lg font-bold tracking-wider bg-transparent"
                   maxLength={10}
                   autoFocus
                 />
               </div>
+
+              {/* Real-time Inline Validation Messages */}
               {error && <p className="text-red-500 text-xs font-bold mt-2 ml-1 animate-fade-slide-up">{error}</p>}
+              {!error && phone.length > 0 && phone.length < 10 && (
+                <p className="text-amber-600 text-xs font-semibold mt-2 ml-1 animate-fade-slide-up">
+                  Enter a valid 10-digit mobile number ({phone.length}/10 digits)
+                </p>
+              )}
+              {!error && phone.length === 10 && !/^[6-9]\d{9}$/.test(phone) && (
+                <p className="text-red-500 text-xs font-bold mt-2 ml-1 animate-fade-slide-up">
+                  Mobile number must start with 6, 7, 8, or 9
+                </p>
+              )}
             </div>
           </div>
 
           <div>
             {/* Primary Action Button */}
-            <button
-              onClick={() => handleMobileContinue()}
-              disabled={isCheckingUser}
-              className="w-full bg-gradient-to-r from-indigo-600 via-blue-600 to-violet-700 text-white font-black py-4 rounded-2xl shadow-lg shadow-blue-600/30 hover:shadow-xl hover:shadow-blue-600/40 active:scale-98 transition-all duration-200 text-base flex items-center justify-center gap-2 cursor-pointer"
-            >
-              {isCheckingUser ? (
-                <>
-                  <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  <span>Checking Mobile...</span>
-                </>
-              ) : (
-                <span>Continue with Mobile →</span>
-              )}
-            </button>
+            {(() => {
+              const isPhoneValid = /^[6-9]\d{9}$/.test(phone);
+              return (
+                <button
+                  onClick={() => handleMobileContinue()}
+                  disabled={!isPhoneValid || isCheckingUser}
+                  className={`w-full py-4 rounded-2xl font-black text-base flex items-center justify-center gap-2 transition-all duration-200 ${
+                    isPhoneValid && !isCheckingUser
+                      ? 'bg-gradient-to-r from-indigo-600 via-blue-600 to-violet-700 text-white shadow-lg shadow-blue-600/30 hover:shadow-xl hover:shadow-blue-600/40 active:scale-98 cursor-pointer'
+                      : 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none'
+                  }`}
+                >
+                  {isCheckingUser ? (
+                    <>
+                      <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                      <span>Checking Mobile...</span>
+                    </>
+                  ) : (
+                    <span>Continue with Mobile →</span>
+                  )}
+                </button>
+              );
+            })()}
 
             {/* Trust Indicators */}
             <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-around text-[11px] font-semibold text-slate-400">
@@ -689,7 +730,13 @@ export function LoginScreen() {
                 <p className="text-[11px] text-slate-500 font-medium">+91 {phone}</p>
               </div>
               <button
-                onClick={() => setStep('login-phone')}
+                onClick={() => {
+                  isSubmittingRef.current = false;
+                  setIsLoggingIn(false);
+                  setUserPin('');
+                  setError('');
+                  setStep('login-phone');
+                }}
                 className="text-xs text-blue-600 font-bold hover:underline shrink-0"
               >
                 Switch
@@ -707,15 +754,23 @@ export function LoginScreen() {
                   inputMode="numeric"
                   maxLength={4}
                   value={userPin}
+                  disabled={isLoggingIn}
                   onChange={e => {
+                    if (isSubmittingRef.current || isLoggingIn) return;
                     const val = e.target.value.replace(/\D/g, '').slice(0, 4);
                     setUserPin(val);
                     setError('');
-                    if (val.length === 4) {
+                    if (val.length === 4 && !isSubmittingRef.current) {
                       handlePinLogin(val);
                     }
                   }}
-                  onKeyDown={e => e.key === 'Enter' && handlePinLogin()}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') {
+                      if (userPin.length === 4 && !isSubmittingRef.current) handlePinLogin();
+                    } else if (!/[\d]/.test(e.key) && !['ArrowLeft', 'ArrowRight', 'Delete', 'Backspace', 'Tab'].includes(e.key)) {
+                      e.preventDefault();
+                    }
+                  }}
                   className="w-full text-center text-3xl font-black tracking-[0.6em] border-2 border-slate-200 rounded-2xl py-4 focus:border-blue-600 focus:ring-4 focus:ring-blue-500/10 focus:outline-none bg-slate-50"
                   placeholder="● ● ● ●"
                   autoFocus
@@ -730,19 +785,28 @@ export function LoginScreen() {
               </div>
 
               {error && <p className="text-red-500 text-xs font-bold mt-3 text-center">{error}</p>}
+              {!error && userPin.length > 0 && userPin.length < 4 && (
+                <p className="text-amber-600 text-xs font-semibold mt-3 text-center animate-fade-slide-up">
+                  PIN must be 4 digits ({userPin.length}/4 entered)
+                </p>
+              )}
             </div>
           </div>
 
           <div>
             <button
               onClick={() => handlePinLogin()}
-              disabled={isLoggingIn}
-              className="w-full bg-gradient-to-r from-indigo-600 via-blue-600 to-violet-700 text-white font-black py-4 rounded-2xl shadow-lg shadow-blue-600/30 hover:shadow-xl hover:shadow-blue-600/40 active:scale-98 transition-all text-base flex items-center justify-center gap-2 cursor-pointer mb-3"
+              disabled={userPin.length !== 4 || isLoggingIn}
+              className={`w-full py-4 rounded-2xl font-black text-base flex items-center justify-center gap-2 mb-3 transition-all ${
+                userPin.length === 4 && !isLoggingIn
+                  ? 'bg-gradient-to-r from-indigo-600 via-blue-600 to-violet-700 text-white shadow-lg shadow-blue-600/30 hover:shadow-xl hover:shadow-blue-600/40 active:scale-98 cursor-pointer'
+                  : 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none'
+              }`}
             >
               {isLoggingIn ? (
                 <>
                   <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  <span>Logging In...</span>
+                  <span>Logging in...</span>
                 </>
               ) : (
                 <span>Log In to PayVerse →</span>
@@ -852,6 +916,7 @@ export function LoginScreen() {
                   maxLength={1}
                   value={digit}
                   onChange={e => {
+                    if (isVerifyingOtpRef.current || isVerifyingOtp) return;
                     const cleanVal = e.target.value.replace(/\D/g, '').slice(-1);
                     const next = [...otp];
                     next[i] = cleanVal;
@@ -859,7 +924,7 @@ export function LoginScreen() {
                     setError('');
                     if (cleanVal && i < 3) refs[i + 1]?.focus();
                     const enteredOtp = next.join('').replace(/\D/g, '').trim();
-                    if (enteredOtp.length === 4) {
+                    if (enteredOtp.length === 4 && !isVerifyingOtpRef.current) {
                       handleVerifyOTP(enteredOtp);
                     }
                   }}
@@ -1012,10 +1077,20 @@ export function LoginScreen() {
                   type="text"
                   placeholder="e.g. Nidhi"
                   value={firstName}
-                  onChange={e => { setFirstName(e.target.value); setError(''); }}
+                  maxLength={50}
+                  onChange={e => {
+                    const clean = e.target.value.replace(/[^a-zA-Z\s]/g, '');
+                    setFirstName(clean);
+                    setError('');
+                  }}
                   className="w-full border-2 border-slate-200 rounded-2xl px-4 py-3.5 text-base font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
                   autoFocus
                 />
+                {firstName.length > 0 && firstName.trim().length < 2 && (
+                  <p className="text-amber-600 text-xs font-semibold mt-1 ml-1 animate-fade-slide-up">
+                    Name must be between 2 and 50 characters (letters only)
+                  </p>
+                )}
               </div>
 
               <div>
@@ -1024,7 +1099,11 @@ export function LoginScreen() {
                   type="text"
                   placeholder="e.g. Sharma"
                   value={lastName}
-                  onChange={e => setLastName(e.target.value)}
+                  maxLength={50}
+                  onChange={e => {
+                    const clean = e.target.value.replace(/[^a-zA-Z\s]/g, '');
+                    setLastName(clean);
+                  }}
                   className="w-full border-2 border-slate-200 rounded-2xl px-4 py-3.5 text-base font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
                 />
               </div>
@@ -1035,9 +1114,17 @@ export function LoginScreen() {
                   type="email"
                   placeholder="nidhi@example.com"
                   value={email}
-                  onChange={e => setEmail(e.target.value)}
+                  onChange={e => {
+                    setEmail(e.target.value);
+                    setError('');
+                  }}
                   className="w-full border-2 border-slate-200 rounded-2xl px-4 py-3.5 text-base font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
                 />
+                {email.trim().length > 0 && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) && (
+                  <p className="text-amber-600 text-xs font-semibold mt-1 ml-1 animate-fade-slide-up">
+                    Please enter a valid email address (e.g. name@domain.com)
+                  </p>
+                )}
               </div>
 
               <div>
@@ -1060,20 +1147,32 @@ export function LoginScreen() {
             {error && <p className="text-red-500 text-xs font-bold mb-4">{error}</p>}
           </div>
 
-          <button
-            onClick={handlePersonalDetailsContinue}
-            disabled={isSendingOtp}
-            className="w-full bg-gradient-to-r from-indigo-600 via-blue-600 to-violet-700 text-white font-black py-4 rounded-2xl shadow-lg shadow-blue-600/30 active:scale-98 transition-all text-base flex items-center justify-center gap-2"
-          >
-            {isSendingOtp ? (
-              <>
-                <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                <span>Sending OTP...</span>
-              </>
-            ) : (
-              <span>Verify Mobile Number →</span>
-            )}
-          </button>
+          {(() => {
+            const isNameValid = firstName.trim().length >= 2;
+            const isEmailValid = !email.trim() || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+            const canContinue = isNameValid && Boolean(dob) && isEmailValid && !isSendingOtp;
+
+            return (
+              <button
+                onClick={handlePersonalDetailsContinue}
+                disabled={!canContinue}
+                className={`w-full py-4 rounded-2xl font-black text-base flex items-center justify-center gap-2 transition-all ${
+                  canContinue
+                    ? 'bg-gradient-to-r from-indigo-600 via-blue-600 to-violet-700 text-white shadow-lg shadow-blue-600/30 active:scale-98 cursor-pointer'
+                    : 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none'
+                }`}
+              >
+                {isSendingOtp ? (
+                  <>
+                    <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    <span>Sending OTP...</span>
+                  </>
+                ) : (
+                  <span>Verify Mobile Number →</span>
+                )}
+              </button>
+            );
+          })()}
         </div>
       </div>
     );
@@ -1361,7 +1460,16 @@ export function LoginScreen() {
                     maxLength={4}
                     placeholder="● ● ● ●"
                     value={newPin}
-                    onChange={e => { setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4)); setError(''); }}
+                    onChange={e => {
+                      const val = e.target.value.replace(/\D/g, '').slice(0, 4);
+                      setNewPin(val);
+                      setError('');
+                    }}
+                    onKeyDown={e => {
+                      if (!/[\d]/.test(e.key) && !['ArrowLeft', 'ArrowRight', 'Delete', 'Backspace', 'Tab'].includes(e.key)) {
+                        e.preventDefault();
+                      }
+                    }}
                     className="w-full border-2 border-slate-200 rounded-2xl px-4 py-3.5 text-center text-2xl font-bold tracking-widest focus:border-blue-600 focus:outline-none bg-slate-50"
                     autoFocus
                   />
@@ -1373,6 +1481,11 @@ export function LoginScreen() {
                     {showNewPin ? <IconEyeOff size={18} /> : <IconEye size={18} />}
                   </button>
                 </div>
+                {newPin.length > 0 && newPin.length < 4 && (
+                  <p className="text-amber-600 text-xs font-semibold mt-1 text-center animate-fade-slide-up">
+                    PIN must be 4 digits ({newPin.length}/4 entered)
+                  </p>
+                )}
               </div>
 
               <div>
@@ -1383,21 +1496,50 @@ export function LoginScreen() {
                   maxLength={4}
                   placeholder="● ● ● ●"
                   value={confirmPin}
-                  onChange={e => { setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4)); setError(''); }}
+                  onChange={e => {
+                    const val = e.target.value.replace(/\D/g, '').slice(0, 4);
+                    setConfirmPin(val);
+                    setError('');
+                  }}
+                  onKeyDown={e => {
+                    if (!/[\d]/.test(e.key) && !['ArrowLeft', 'ArrowRight', 'Delete', 'Backspace', 'Tab'].includes(e.key)) {
+                      e.preventDefault();
+                    }
+                  }}
                   className="w-full border-2 border-slate-200 rounded-2xl px-4 py-3.5 text-center text-2xl font-bold tracking-widest focus:border-blue-600 focus:outline-none bg-slate-50"
                 />
+                {confirmPin.length > 0 && confirmPin.length === 4 && newPin !== confirmPin && (
+                  <p className="text-red-500 text-xs font-bold mt-1 text-center animate-fade-slide-up">
+                    PINs do not match
+                  </p>
+                )}
+                {confirmPin.length === 4 && newPin === confirmPin && (
+                  <p className="text-emerald-600 text-xs font-bold mt-1 text-center animate-fade-slide-up">
+                    ✓ PINs match
+                  </p>
+                )}
               </div>
             </div>
 
             {error && <p className="text-red-500 text-xs font-bold text-center mb-4">{error}</p>}
           </div>
 
-          <button
-            onClick={handleCreatePIN}
-            className="w-full bg-gradient-to-r from-indigo-600 via-blue-600 to-violet-700 text-white font-black py-4 rounded-2xl shadow-lg shadow-blue-600/30 active:scale-98 transition-all text-base"
-          >
-            Create PIN →
-          </button>
+          {(() => {
+            const isPinReady = newPin.length === 4 && confirmPin.length === 4 && newPin === confirmPin;
+            return (
+              <button
+                onClick={handleCreatePIN}
+                disabled={!isPinReady}
+                className={`w-full py-4 rounded-2xl font-black text-base transition-all ${
+                  isPinReady
+                    ? 'bg-gradient-to-r from-indigo-600 via-blue-600 to-violet-700 text-white shadow-lg shadow-blue-600/30 active:scale-98 cursor-pointer'
+                    : 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none'
+                }`}
+              >
+                Create PIN →
+              </button>
+            );
+          })()}
         </div>
       </div>
     );

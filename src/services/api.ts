@@ -1,6 +1,52 @@
+const isLocalEnvironment = (): boolean => {
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname;
+    if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0') {
+      return true;
+    }
+  }
+  return Boolean(typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.DEV);
+};
+
 export const API_BASE_URL = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_API_URL)
   ? import.meta.env.VITE_API_URL.trim()
-  : 'https://payverse-backend-31km.onrender.com';
+  : (isLocalEnvironment() ? 'http://localhost:5000/api' : 'https://payverse-backend-31km.onrender.com');
+
+const FRESH_LOGIN_GRACE_MS = 2000;
+let lastFreshLoginAt = 0;
+let activeRouteName: string = 'login';
+
+export const markFreshLogin = (): void => {
+  lastFreshLoginAt = Date.now();
+};
+
+export const isWithinFreshLoginGrace = (): boolean => {
+  return lastFreshLoginAt > 0 && (Date.now() - lastFreshLoginAt) < FRESH_LOGIN_GRACE_MS;
+};
+
+export const setActiveRouteName = (routeName: string): void => {
+  activeRouteName = routeName || 'login';
+};
+
+export const isOnAuthRoute = (): boolean => {
+  if (activeRouteName === 'login' || activeRouteName === 'otp' || activeRouteName === 'auth') {
+    return true;
+  }
+  if (typeof window === 'undefined') return false;
+  const path = window.location.pathname.toLowerCase();
+  const hash = window.location.hash.toLowerCase();
+  return (
+    path.includes('/auth') ||
+    path.includes('/login') ||
+    hash.startsWith('#/auth') ||
+    hash.startsWith('#/login') ||
+    hash.startsWith('#/otp')
+  );
+};
+
+export const isDemoToken = (token: string | null): boolean => {
+  return Boolean(token && token.startsWith('demo_token_'));
+};
 
 export const getApiBaseUrl = (): string => {
   const cleanUrl = API_BASE_URL.replace(/\/+$/, '');
@@ -18,17 +64,22 @@ export const getAuthToken = (): string | null => {
   if (!token || token === 'null' || token === 'undefined' || !token.trim()) {
     return null;
   }
-  return token.trim();
+  return token.replace(/^["']|["']$/g, '').trim();
 };
 
 export const setAuthToken = (token: string): void => {
   if (!token || token === 'null' || token === 'undefined') return;
-  const cleanToken = token.trim();
+  const cleanToken = token.replace(/^["']|["']$/g, '').trim();
+  if (!cleanToken) return;
   try {
-    localStorage.setItem('payverse_token', cleanToken);
+    // Synchronously persist token before any state/navigation updates
     localStorage.setItem('token', cleanToken);
-    sessionStorage.setItem('payverse_token', cleanToken);
+    localStorage.setItem('payverse_token', cleanToken);
     sessionStorage.setItem('token', cleanToken);
+    sessionStorage.setItem('payverse_token', cleanToken);
+    if (!isDemoToken(cleanToken)) {
+      markFreshLogin();
+    }
   } catch (e) {
     console.error('Error saving auth token to storage:', e);
   }
@@ -41,14 +92,17 @@ export const removeAuthToken = (): void => {
     localStorage.removeItem('token');
     sessionStorage.removeItem('payverse_token');
     sessionStorage.removeItem('token');
+    lastFreshLoginAt = 0;
   } catch (e) {
     console.error('Error removing auth token from storage:', e);
   }
 };
 
-const getHeaders = (includeAuth = true): Record<string, string> => {
+// Request interceptor: dynamically reads token from localStorage on every outgoing request
+const buildRequestConfig = (includeAuth = true, init: RequestInit = {}): RequestInit => {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    ...(init.headers as Record<string, string> | undefined),
   };
   if (includeAuth) {
     const token = getAuthToken();
@@ -56,7 +110,14 @@ const getHeaders = (includeAuth = true): Record<string, string> => {
       headers['Authorization'] = `Bearer ${token}`;
     }
   }
-  return headers;
+  return {
+    ...init,
+    headers,
+  };
+};
+
+const getHeaders = (includeAuth = true): Record<string, string> => {
+  return buildRequestConfig(includeAuth).headers as Record<string, string>;
 };
 
 const parseJsonResponse = async (response: Response): Promise<any> => {
@@ -83,9 +144,18 @@ const parseJsonResponse = async (response: Response): Promise<any> => {
   }
 };
 
+// Response interceptor: guard 401 handling on auth routes or within 2 seconds of fresh login
 const handleResponse = async (response: Response) => {
   const data = await parseJsonResponse(response);
   if (response.status === 401) {
+    if (isOnAuthRoute() || isWithinFreshLoginGrace()) {
+      return {
+        ...(data && typeof data === 'object' ? data : {}),
+        success: false,
+        status: 401,
+        suppressedAuthExpired: true,
+      };
+    }
     removeAuthToken();
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('auth:expired', {
@@ -94,6 +164,20 @@ const handleResponse = async (response: Response) => {
     }
   }
   return data;
+};
+
+// Protected request helper: dynamically attaches token and skips firing if token is absent/demo
+const authorizedFetch = async (url: string, init: RequestInit = {}): Promise<any> => {
+  const token = getAuthToken();
+  if (!token || isDemoToken(token)) {
+    return {
+      success: false,
+      message: 'No token provided',
+      skipped: true,
+    };
+  }
+  const response = await fetch(url, buildRequestConfig(true, init));
+  return await handleResponse(response);
 };
 
 export interface ApiUser {
@@ -262,10 +346,11 @@ export const api = {
       if (result && result.success && result.token) {
         setAuthToken(result.token);
       }
-      return result;
+      return { ...result, httpStatus: response.status };
     } catch (err: any) {
       return {
         success: false,
+        isNetworkError: true,
         message: err.message || 'Login failed.',
       };
     }
@@ -275,11 +360,9 @@ export const api = {
   get: async (endpoint: string) => {
     try {
       const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
-      const response = await fetch(`${getApiBaseUrl()}${cleanEndpoint}`, {
+      const data = await authorizedFetch(`${getApiBaseUrl()}${cleanEndpoint}`, {
         method: 'GET',
-        headers: getHeaders(true),
       });
-      const data = await handleResponse(response);
       return { data, ...data };
     } catch (err: any) {
       return { data: { success: false, message: err.message }, success: false, message: err.message };
@@ -288,11 +371,9 @@ export const api = {
 
   getMe: async () => {
     try {
-      const response = await fetch(`${getApiBaseUrl()}/auth/me`, {
+      return await authorizedFetch(`${getApiBaseUrl()}/auth/me`, {
         method: 'GET',
-        headers: getHeaders(true),
       });
-      return await handleResponse(response);
     } catch (err: any) {
       return { success: false, message: err.message };
     }
@@ -301,19 +382,15 @@ export const api = {
   // Strictly fetches active registered contacts from MongoDB Atlas (/api/users/all-contacts)
   getAllContacts: async () => {
     try {
-      const response = await fetch(`${getApiBaseUrl()}/users/all-contacts`, {
+      const result = await authorizedFetch(`${getApiBaseUrl()}/users/all-contacts`, {
         method: 'GET',
-        headers: getHeaders(true),
       });
-      const result = await handleResponse(response);
-      if (result && result.success) return result;
+      if (result && (result.success || result.skipped || result.suppressedAuthExpired)) return result;
 
       // Fallback endpoint
-      const fbResponse = await fetch(`${getApiBaseUrl()}/users`, {
+      return await authorizedFetch(`${getApiBaseUrl()}/users`, {
         method: 'GET',
-        headers: getHeaders(true),
       });
-      return await handleResponse(fbResponse);
     } catch (err: any) {
       return { success: false, users: [] };
     }
@@ -324,21 +401,17 @@ export const api = {
       const url = search && search.trim()
         ? `${getApiBaseUrl()}/users/all-contacts?search=${encodeURIComponent(search.trim())}`
         : `${getApiBaseUrl()}/users/all-contacts`;
-      const response = await fetch(url, {
+      const result = await authorizedFetch(url, {
         method: 'GET',
-        headers: getHeaders(true),
       });
-      const result = await handleResponse(response);
-      if (result && result.success) return result;
+      if (result && (result.success || result.skipped || result.suppressedAuthExpired)) return result;
 
       const fbUrl = search && search.trim()
         ? `${getApiBaseUrl()}/users?search=${encodeURIComponent(search.trim())}`
         : `${getApiBaseUrl()}/users`;
-      const fbResponse = await fetch(fbUrl, {
+      return await authorizedFetch(fbUrl, {
         method: 'GET',
-        headers: getHeaders(true),
       });
-      return await handleResponse(fbResponse);
     } catch (err: any) {
       return { success: false, users: [] };
     }
@@ -346,11 +419,9 @@ export const api = {
 
   findUser: async (query: string) => {
     try {
-      const response = await fetch(`${getApiBaseUrl()}/users/find?query=${encodeURIComponent(query)}`, {
+      return await authorizedFetch(`${getApiBaseUrl()}/users/find?query=${encodeURIComponent(query)}`, {
         method: 'GET',
-        headers: getHeaders(true),
       });
-      return await handleResponse(response);
     } catch (err: any) {
       return { success: false, message: err.message || 'Error looking up user' };
     }
@@ -359,25 +430,19 @@ export const api = {
   // Wallet API
   getBalance: async () => {
     try {
-      const response = await fetch(`${getApiBaseUrl()}/wallet/balance`, {
+      return await authorizedFetch(`${getApiBaseUrl()}/wallet/balance`, {
         method: 'GET',
-        headers: getHeaders(true),
       });
-      return await handleResponse(response);
     } catch (err: any) {
       return { success: false, message: err.message };
     }
   },
 
   transfer: async (data: { recipient?: string; recipientId?: string; recipientPhone?: string; receiver?: string; receiverId?: string; receiverPayverseId?: string; receiverEmail?: string; receiverPhone?: string; amount: number; pin?: string }) => {
-    const token = getAuthToken();
     try {
       const recipientTarget = data.recipientId || data.recipientPhone || data.recipient || data.receiver || data.receiverPayverseId || data.receiverId;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-      const response = await fetch(`${getApiBaseUrl()}/wallet/transfer`, {
+      return await authorizedFetch(`${getApiBaseUrl()}/wallet/transfer`, {
         method: 'POST',
-        headers,
         body: JSON.stringify({
           ...data,
           recipientId: data.recipientId || recipientTarget,
@@ -388,7 +453,6 @@ export const api = {
           receiverPayverseId: data.receiverPayverseId || recipientTarget
         }),
       });
-      return await handleResponse(response);
     } catch (err: any) {
       return { success: false, message: err.message || 'Failed to fetch' };
     }
@@ -396,12 +460,10 @@ export const api = {
 
   addMoney: async (data: { amount: number; paymentMethod?: string }) => {
     try {
-      const response = await fetch(`${getApiBaseUrl()}/wallet/add`, {
+      return await authorizedFetch(`${getApiBaseUrl()}/wallet/add`, {
         method: 'POST',
-        headers: getHeaders(true),
         body: JSON.stringify({ amount: Number(data.amount), paymentMethod: data.paymentMethod }),
       });
-      return await handleResponse(response);
     } catch (err: any) {
       return { success: false, message: err.message || 'Failed to fetch' };
     }
@@ -409,14 +471,14 @@ export const api = {
 
   // Transaction API
   getTransactionHistory: async () => {
-    const token = getAuthToken();
-    if (!token) return { success: false, transactions: [] };
     try {
-      const response = await fetch(`${getApiBaseUrl()}/transactions/history`, {
+      const result = await authorizedFetch(`${getApiBaseUrl()}/transactions/history`, {
         method: 'GET',
-        headers: getHeaders(true),
       });
-      return await handleResponse(response);
+      if (!result || result.skipped) {
+        return { success: false, transactions: [] };
+      }
+      return result;
     } catch (err: any) {
       return { success: false, transactions: [] };
     }

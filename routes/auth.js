@@ -19,6 +19,12 @@ export const normalizePhone = (phone) => {
   return phone.toString().replace(/[^0-9]/g, '').slice(-10);
 };
 
+// Helper for strict Indian mobile number validation (10 digits starting with 6, 7, 8, or 9)
+export const isValidIndianPhone = (phone) => {
+  const clean = normalizePhone(phone);
+  return clean.length === 10 && /^[6-9]\d{9}$/.test(clean);
+};
+
 const generateToken = (user) => {
   const uid = (user._id || user.id || '').toString();
   return jwt.sign(
@@ -129,17 +135,25 @@ router.post('/check-user', async (req, res) => {
   try {
     res.setHeader('Content-Type', 'application/json');
     const { phone } = req.body || {};
-    if (!phone) {
-      return res.status(400).json({ success: false, exists: false, message: 'Phone is required.' });
+    if (!phone || !phone.toString().trim()) {
+      return res.status(400).json({ success: false, exists: false, message: 'Mobile number is required.' });
     }
     const cleanPhone = normalizePhone(phone);
+    if (!isValidIndianPhone(cleanPhone)) {
+      return res.status(400).json({
+        success: false,
+        exists: false,
+        message: 'Invalid mobile number. Must be a 10-digit Indian mobile number starting with 6, 7, 8, or 9.'
+      });
+    }
+
     if (mongoose.connection.readyState === 1) {
       const user = await User.findOne({
         $or: [
           { phone: cleanPhone },
           { phone: `+91${cleanPhone}` }
         ]
-      }).select('-password');
+      }).select('-password').lean();
       if (user) {
         return res.json({
           success: true,
@@ -186,7 +200,14 @@ router.post('/send-otp', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Mobile number is required.' });
     }
 
-    const cleanPhone = phone.toString().trim();
+    const cleanPhone = normalizePhone(phone);
+    if (!isValidIndianPhone(cleanPhone)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid mobile number. Must be a 10-digit Indian mobile number starting with 6, 7, 8, or 9.'
+      });
+    }
+
     const generatedOtp = Math.floor(1000 + Math.random() * 9000).toString();
     const expiresAt = Date.now() + 5 * 60 * 1000; // 5 minutes
 
@@ -216,8 +237,16 @@ router.post('/verify-otp', async (req, res) => {
       return res.status(400).json({ success: false, verified: false, message: 'Mobile number and OTP are required.' });
     }
 
-    const cleanPhone = phone.toString().trim();
+    const cleanPhone = normalizePhone(phone);
+    if (!isValidIndianPhone(cleanPhone)) {
+      return res.status(400).json({ success: false, verified: false, message: 'Invalid mobile number format.' });
+    }
+
     const inputOtp = otp.toString().trim();
+    if (!/^\d{4,6}$/.test(inputOtp)) {
+      return res.status(400).json({ success: false, verified: false, message: 'OTP must be 4 to 6 numeric digits.' });
+    }
+
     const record = otpStore.get(cleanPhone);
 
     const isDemoCode = ['1234', '4821', '123456'].includes(inputOtp) || inputOtp.length === 4;
@@ -228,16 +257,21 @@ router.post('/verify-otp', async (req, res) => {
 
       let user;
       if (mongoose.connection.readyState === 1) {
-        user = await User.findOne({ phone: cleanPhone });
+        user = await User.findOne({
+          $or: [
+            { phone: cleanPhone },
+            { phone: `+91${cleanPhone}` }
+          ]
+        }).lean();
       } else {
-        user = memoryUsers.find(u => u.phone === cleanPhone);
+        user = memoryUsers.find(u => normalizePhone(u.phone) === cleanPhone);
       }
 
       if (user) {
         const token = generateToken(user);
         let wallet;
         if (mongoose.connection.readyState === 1) {
-          wallet = await Wallet.findOne({ userId: user._id });
+          wallet = await Wallet.findOne({ userId: user._id }).lean();
         } else {
           wallet = memoryWallets.find(w => w.userId === user._id);
         }
@@ -309,22 +343,63 @@ router.post('/register', async (req, res) => {
     res.setHeader('Content-Type', 'application/json');
     const { name, email, phone, password, payverseId: requestedPayverseId, pin } = req.body || {};
 
-    if (!name || !email || !phone || !password) {
+    // 1. Validate Name: String, trimmed, length between 2 and 50 characters, letters and spaces only
+    const cleanName = (name || '').toString().trim();
+    if (!cleanName || cleanName.length < 2 || cleanName.length > 50 || !/^[a-zA-Z\s]{2,50}$/.test(cleanName)) {
       return res.status(400).json({
         success: false,
-        message: 'Name, email, phone, and password are required fields.'
+        message: 'Name must be between 2 and 50 characters and contain only letters and spaces.'
       });
     }
 
-    const cleanName = name.trim();
-    const cleanEmail = email.trim().toLowerCase();
+    // 2. Validate Phone: Extract 10 digits only, must match Indian mobile pattern ^[6-9]\d{9}$
     const cleanPhone = normalizePhone(phone);
-    const defaultPin = pin || '1234';
+    if (!isValidIndianPhone(cleanPhone)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid mobile number. Please enter a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.'
+      });
+    }
 
-    let baseId = requestedPayverseId
-      ? requestedPayverseId.trim().toLowerCase().replace('@payverse', '')
-      : cleanName.toLowerCase().replace(/[^a-z0-9]/g, '');
+    // 3. Validate Email
+    const cleanEmail = (email || '').toString().trim().toLowerCase();
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!cleanEmail || !emailRegex.test(cleanEmail)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide a valid email address.'
+      });
+    }
 
+    // 4. Validate Password: Minimum 6 characters required
+    if (!password || password.toString().trim().length < 6) {
+      return res.status(400).json({
+        success: false,
+        message: 'Password must be at least 6 characters long.'
+      });
+    }
+
+    // 5. Validate PIN: Exactly 4 numeric digits (/^\d{4}$/)
+    const defaultPin = pin ? pin.toString().trim() : '1234';
+    if (!/^\d{4}$/.test(defaultPin)) {
+      return res.status(400).json({
+        success: false,
+        message: 'PIN must be exactly 4 numeric digits.'
+      });
+    }
+
+    // 6. Validate & format payverseId: Lowercase, alphanumeric, dot, underscore ending with @payverse
+    let rawPayverse = requestedPayverseId ? requestedPayverseId.toString().trim().toLowerCase() : '';
+    if (rawPayverse && rawPayverse.endsWith('@payverse')) {
+      rawPayverse = rawPayverse.replace(/@payverse$/, '');
+    }
+    if (rawPayverse && !/^[a-z0-9._]+$/.test(rawPayverse)) {
+      return res.status(400).json({
+        success: false,
+        message: 'PayVerse ID can only contain lowercase alphanumeric characters, dots, and underscores.'
+      });
+    }
+    let baseId = rawPayverse || cleanName.toLowerCase().replace(/[^a-z0-9]/g, '');
     if (!baseId) baseId = 'user';
     let finalPayverseId = `${baseId}@payverse`;
 
@@ -435,27 +510,35 @@ router.post('/login', async (req, res) => {
 
     const cleanId = loginId.trim().toLowerCase();
     const normPhone = normalizePhone(loginId);
+    const isPhoneLogin = isValidIndianPhone(normPhone) && /^[\d+\s\-()]+$/.test(loginId.trim());
 
     if (mongoose.connection.readyState === 1) {
-      const user = await User.findOne({
-        $or: [
-          { email: cleanId },
-          { phone: normPhone },
-          { phone: `+91${normPhone}` },
-          { phone: loginId.trim() },
-          { payverseId: cleanId }
-        ]
-      });
+      const userQuery = isPhoneLogin
+        ? { $or: [{ phone: normPhone }, { phone: `+91${normPhone}` }] }
+        : {
+            $or: [
+              { email: cleanId },
+              { payverseId: cleanId },
+              { phone: loginId.trim() },
+              ...(normPhone ? [{ phone: normPhone }, { phone: `+91${normPhone}` }] : [])
+            ]
+          };
+
+      const user = await User.findOne(userQuery).lean();
 
       if (!user) return res.status(400).json({ success: false, message: 'Invalid credentials. User not found.' });
 
-      const isMatch = await bcrypt.compare(password, user.password);
+      const [isMatch, existingWallet] = await Promise.all([
+        bcrypt.compare(password, user.password),
+        Wallet.findOne({ userId: user._id }).lean()
+      ]);
       if (!isMatch) return res.status(400).json({ success: false, message: 'Invalid credentials. Incorrect password.' });
 
-      let wallet = await Wallet.findOne({ userId: user._id });
+      let wallet = existingWallet;
       if (!wallet) {
-        wallet = new Wallet({ userId: user._id, balance: 1000, currency: 'INR' });
-        await wallet.save();
+        const createdWallet = new Wallet({ userId: user._id, balance: 1000, currency: 'INR' });
+        await createdWallet.save();
+        wallet = { balance: createdWallet.balance, currency: createdWallet.currency };
       }
 
       const token = generateToken(user);

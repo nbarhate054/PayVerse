@@ -4,7 +4,16 @@ import {
   getInitialState, saveState,
   generateTransactionId, generateId,
 } from './store';
-import { api, getAuthToken, setAuthToken, removeAuthToken } from './services/api';
+import {
+  api,
+  getAuthToken,
+  setAuthToken,
+  removeAuthToken,
+  isDemoToken,
+  isOnAuthRoute,
+  isWithinFreshLoginGrace,
+  setActiveRouteName,
+} from './services/api';
 import type { ToastMessage } from './components/Toast';
 
 const mapBackendTxToFrontend = (tx: any): Transaction => {
@@ -66,6 +75,7 @@ interface AppContextValue {
 
   isLoadingData: boolean;
   refreshLiveBackendData: () => Promise<void>;
+  hydrateAuthSession: (userData: any, walletData?: any) => void;
 
   toast: ToastMessage | null;
   showToast: (title: string, message: string, type?: 'success' | 'error' | 'info') => void;
@@ -167,6 +177,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const currentScreen = screenStack[screenStack.length - 1];
 
+  useEffect(() => {
+    setActiveRouteName(currentScreen.name);
+  }, [currentScreen.name]);
+
   const updateState = useCallback((updater: (prev: AppState) => AppState) => {
     setStateRaw(prev => {
       const next = updater(prev);
@@ -223,6 +237,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
 
     const handleAuthExpired = (e: Event) => {
+      if (isOnAuthRoute() || isWithinFreshLoginGrace()) {
+        return;
+      }
       const customEvt = e as CustomEvent;
       const msg = customEvt.detail || 'Your session has expired. Please log in again.';
       removeAuthToken();
@@ -242,92 +259,141 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const [isLoadingData, setIsLoadingData] = useState<boolean>(false);
+  const refreshInFlightRef = useRef<Promise<void> | null>(null);
+
+  const hydrateAuthSession = useCallback((userData: any, walletData?: any) => {
+    if (!userData) return;
+    const userId = userData.payverseId || userData.id || userData._id;
+    if (!userId) return;
+
+    const userObj: User = {
+      id: userId,
+      name: userData.name || 'PayVerse Member',
+      email: userData.email,
+      phone: userData.phone || '',
+      payverseId: userData.payverseId || userId,
+      balance: Number(walletData?.balance ?? userData.balance ?? 0),
+      pin: userData.pin || '1234',
+      userType: userData.userType,
+      isOnboarded: true,
+      onboardingStatus: 'completed',
+    };
+
+    try {
+      localStorage.setItem('payverse_user', JSON.stringify(userObj));
+    } catch {}
+
+    const filteredUsers = stateRef.current.users.filter(
+      u => u.id !== userObj.id && (!userObj.phone || u.phone !== userObj.phone)
+    );
+    const nextState: AppState = {
+      ...stateRef.current,
+      currentUserId: userObj.id,
+      users: [...filteredUsers, userObj],
+    };
+    stateRef.current = nextState;
+    saveState(nextState);
+    setStateRaw(nextState);
+  }, []);
 
   const refreshLiveBackendData = useCallback(async () => {
     const token = getAuthToken();
-    if (!token) return;
-    setIsLoadingData(true);
-    try {
-      // Execute all 4 backend API calls concurrently in parallel
-      const [meRes, usersRes, historyRes, balanceRes] = await Promise.all([
-        api.getMe().catch(() => ({ success: false, user: null, wallet: null })),
-        api.getUsers().catch(() => ({ success: false, users: [] })),
-        api.getTransactionHistory().catch(() => ({ success: false, transactions: [] })),
-        api.getBalance().catch(() => ({ success: false, balance: null })),
-      ]);
+    if (!token || isDemoToken(token)) return;
+    if (refreshInFlightRef.current) {
+      return refreshInFlightRef.current;
+    }
 
-      if (meRes.success && meRes.user) {
-        const liveBalance = (balanceRes && balanceRes.success && typeof balanceRes.balance === 'number')
-          ? Number(balanceRes.balance)
-          : Number(meRes.wallet?.balance ?? 0);
+    const run = (async () => {
+      setIsLoadingData(true);
+      try {
+        // Execute all 4 backend API calls concurrently in parallel
+        const [meRes, usersRes, historyRes, balanceRes] = await Promise.all([
+          api.getMe().catch(() => ({ success: false, user: null, wallet: null })),
+          api.getUsers().catch(() => ({ success: false, users: [] })),
+          api.getTransactionHistory().catch(() => ({ success: false, transactions: [] })),
+          api.getBalance().catch(() => ({ success: false, balance: null })),
+        ]);
 
-        const userObj: User = {
-          id: meRes.user.payverseId || meRes.user.id,
-          name: meRes.user.name,
-          email: meRes.user.email,
-          phone: meRes.user.phone,
-          payverseId: meRes.user.payverseId,
-          balance: liveBalance,
-          pin: meRes.user.pin || '1234',
-          isOnboarded: true,
-          onboardingStatus: 'completed',
-        };
+        if (meRes.success && meRes.user) {
+          const liveBalance = (balanceRes && balanceRes.success && typeof balanceRes.balance === 'number')
+            ? Number(balanceRes.balance)
+            : Number(meRes.wallet?.balance ?? 0);
 
-        try {
-          localStorage.setItem('payverse_user', JSON.stringify(userObj));
-        } catch {}
-
-        let otherUsers: User[] = [];
-        if (usersRes.success && Array.isArray(usersRes.users)) {
-          otherUsers = usersRes.users.map((u: any) => ({
-            id: u.payverseId || u._id || u.id,
-            _id: u._id,
-            name: u.name,
-            email: u.email,
-            phone: u.phone,
-            payverseId: u.payverseId,
-            balance: 0,
-            pin: '1234',
+          const userObj: User = {
+            id: meRes.user.payverseId || meRes.user.id,
+            name: meRes.user.name,
+            email: meRes.user.email,
+            phone: meRes.user.phone,
+            payverseId: meRes.user.payverseId,
+            balance: liveBalance,
+            pin: meRes.user.pin || '1234',
             isOnboarded: true,
             onboardingStatus: 'completed',
+          };
+
+          try {
+            localStorage.setItem('payverse_user', JSON.stringify(userObj));
+          } catch {}
+
+          let otherUsers: User[] = [];
+          if (usersRes.success && Array.isArray(usersRes.users)) {
+            otherUsers = usersRes.users.map((u: any) => ({
+              id: u.payverseId || u._id || u.id,
+              _id: u._id,
+              name: u.name,
+              email: u.email,
+              phone: u.phone,
+              payverseId: u.payverseId,
+              balance: 0,
+              pin: '1234',
+              isOnboarded: true,
+              onboardingStatus: 'completed',
+            }));
+          }
+
+          // Strictly exclude current user under all identifier forms
+          const cleanCurrentUserPhone = userObj.phone ? userObj.phone.replace(/\D/g, '').slice(-10) : '';
+          const strictlyFilteredOthers = otherUsers.filter(u => {
+            const uPhone = u.phone ? u.phone.replace(/\D/g, '').slice(-10) : '';
+            if (u.id === userObj.id || (u as any)._id === userObj.id) return false;
+            if (u.payverseId && userObj.payverseId && u.payverseId.toLowerCase() === userObj.payverseId.toLowerCase()) return false;
+            if (cleanCurrentUserPhone && uPhone === cleanCurrentUserPhone) return false;
+            return true;
+          });
+
+          let backendTxs: Transaction[] = [];
+          if (historyRes.success && Array.isArray(historyRes.transactions)) {
+            backendTxs = historyRes.transactions.map(mapBackendTxToFrontend);
+          }
+
+          const allUsersMap = new Map<string, User>();
+          strictlyFilteredOthers.forEach(u => allUsersMap.set(u.id, u));
+          allUsersMap.set(userObj.id, userObj);
+
+          updateState(prev => ({
+            ...prev,
+            currentUserId: userObj.id,
+            users: Array.from(allUsersMap.values()),
+            transactions: backendTxs,
           }));
         }
-
-        // Strictly exclude current user under all identifier forms
-        const cleanCurrentUserPhone = userObj.phone ? userObj.phone.replace(/\D/g, '').slice(-10) : '';
-        const strictlyFilteredOthers = otherUsers.filter(u => {
-          const uPhone = u.phone ? u.phone.replace(/\D/g, '').slice(-10) : '';
-          if (u.id === userObj.id || (u as any)._id === userObj.id) return false;
-          if (u.payverseId && userObj.payverseId && u.payverseId.toLowerCase() === userObj.payverseId.toLowerCase()) return false;
-          if (cleanCurrentUserPhone && uPhone === cleanCurrentUserPhone) return false;
-          return true;
-        });
-
-        let backendTxs: Transaction[] = [];
-        if (historyRes.success && Array.isArray(historyRes.transactions)) {
-          backendTxs = historyRes.transactions.map(mapBackendTxToFrontend);
-        }
-
-        const allUsersMap = new Map<string, User>();
-        strictlyFilteredOthers.forEach(u => allUsersMap.set(u.id, u));
-        allUsersMap.set(userObj.id, userObj);
-
-        updateState(prev => ({
-          ...prev,
-          currentUserId: userObj.id,
-          users: Array.from(allUsersMap.values()),
-          transactions: backendTxs,
-        }));
+      } catch (err) {
+        console.warn('Backend sync notice:', err);
+      } finally {
+        setIsLoadingData(false);
+        refreshInFlightRef.current = null;
       }
-    } catch (err) {
-      console.warn('Backend sync notice:', err);
-    } finally {
-      setIsLoadingData(false);
-    }
+    })();
+
+    refreshInFlightRef.current = run;
+    return run;
   }, [updateState]);
 
   useEffect(() => {
-    refreshLiveBackendData();
+    const token = getAuthToken();
+    if (stateRef.current.currentUserId && token && !isDemoToken(token)) {
+      refreshLiveBackendData();
+    }
   }, [refreshLiveBackendData]);
 
   const isLocked = useCallback((): boolean => {
@@ -977,7 +1043,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   return (
     <AppContext.Provider value={{
       state, currentScreen, navigate, goBack, navigateRoot,
-      isLoadingData, refreshLiveBackendData,
+      isLoadingData, refreshLiveBackendData, hydrateAuthSession,
       toast, showToast, clearToast,
       loginPhone, setLoginPhone, login, verifyOTP, registerNewUser, logout,
       getCurrentUser, getUserById, searchUsers, switchDemoUser,

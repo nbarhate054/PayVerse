@@ -10,7 +10,11 @@ export const authMiddleware = (req, res, next) => {
       return res.status(401).json({ success: false, message: "No token provided" });
     }
 
-    const token = authHeader.toString().replace(/^Bearer\s+/i, '').trim();
+    const token = authHeader
+      .toString()
+      .replace(/^Bearer\s+/i, '')
+      .replace(/^["']|["']$/g, '')
+      .trim();
     if (!token || token === 'null' || token === 'undefined') {
       return res.status(401).json({ success: false, message: "Invalid session token" });
     }
